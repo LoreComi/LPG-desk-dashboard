@@ -725,6 +725,48 @@ print(f"nafrica_wind: {spark.sql('SELECT COUNT(*) FROM dna_snbx_weather.lpg_desk
 
 # COMMAND ----------
 
+# DBTITLE 1,6b. Three Gorges reservoir — one reading per day (level, inflow, outflow)
+# The Yangtze hydrology bureau (cjh.com.cn) publishes only the latest reading,
+# so this cell appends it each run to build the history the app charts. Unlike
+# the other tables it is NOT rebuilt: dropping it loses the record. A failed
+# fetch (site down, no outbound access from the cluster) only prints a warning.
+# Parsing mirrors parse_live_page() in weather-lpg-desk-app/_three_gorges.py.
+spark.sql("""
+CREATE TABLE IF NOT EXISTS dna_snbx_weather.lpg_desk.three_gorges_levels (
+    obs_date DATE, obs_time TIMESTAMP, level_m DOUBLE, inflow_m3s DOUBLE, outflow_m3s DOUBLE,
+    cuntan_m3s DOUBLE, wulong_m3s DOUBLE, loaded_at TIMESTAMP)
+""")
+try:
+    import json, re
+    from datetime import timedelta, timezone
+    import requests
+
+    _html = requests.get("http://www.cjh.com.cn/sqindex.html", headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+    _html.raise_for_status()
+    _html.encoding = "utf-8"
+    _rows = {r.get("stnm", "").strip(): r
+             for r in json.loads(re.search(r"var\s+sssq\s*=\s*(\[.*?\])", _html.text, re.S).group(1))}
+    _res = _rows["三峡水库"]
+    _num = lambda v: "NULL" if v in (None, "") else str(float(v))
+    _ts = datetime.fromtimestamp(int(_res["tm"]) / 1000, tz=timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+    spark.sql(f"""
+    MERGE INTO dna_snbx_weather.lpg_desk.three_gorges_levels t
+    USING (SELECT DATE('{_ts}') AS obs_date, TIMESTAMP('{_ts}') AS obs_time,
+                  {_num(_res.get('z'))} AS level_m, {_num(_res.get('q'))} AS inflow_m3s,
+                  {_num(_res.get('oq'))} AS outflow_m3s,
+                  {_num(_rows.get('寸滩', {}).get('q'))} AS cuntan_m3s,
+                  {_num(_rows.get('武隆', {}).get('q'))} AS wulong_m3s,
+                  CURRENT_TIMESTAMP() AS loaded_at) s
+    ON t.obs_date = s.obs_date
+    WHEN MATCHED THEN UPDATE SET *
+    WHEN NOT MATCHED THEN INSERT *
+    """)
+    print(f"three_gorges_levels: stored reading of {_ts} Beijing time, level {_res.get('z')} m")
+except Exception as e:
+    print(f"WARNING three_gorges_levels: reading not stored ({type(e).__name__}: {e})")
+
+# COMMAND ----------
+
 # DBTITLE 1,7. Refresh complete
 
 print(f"LPG Desk Sandbox Refresh COMPLETE: {datetime.now()}")
@@ -733,7 +775,7 @@ print(f"{'='*60}")
 tables = ["hdd_season", "hdd_normal", "hdd_run_comparison", "hdd_season_history",
           "asia_hdd_season", "asia_hdd_normal", "asia_hdd_season_history", "asia_hdd_run_comparison",
           "india_precip_anomaly", "panama_precip_anomaly", "kalimantan_precip_anomaly",
-          "padd3_coastal_temps", "nafrica_wind"]
+          "padd3_coastal_temps", "nafrica_wind", "three_gorges_levels"]
 for t in tables:
     cnt = spark.sql(f"SELECT COUNT(*) FROM dna_snbx_weather.lpg_desk.{t}").first()[0]
     print(f"  {t}: {cnt} rows")

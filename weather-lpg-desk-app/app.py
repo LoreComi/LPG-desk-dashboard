@@ -72,6 +72,7 @@ from _charts import (
 )
 from _style import CUSTOM_CSS
 from coal import views as coal_views
+import _three_gorges as tg
 
 
 st.set_page_config(
@@ -654,11 +655,98 @@ def _render_panama_precip():
 # ══════════════════════════════════════════════════════════════════════════════
 # HYDRO: THREE GORGES · KALIMANTAN  (India = render_india_precip above)
 # ══════════════════════════════════════════════════════════════════════════════
+def _render_three_gorges_reservoir():
+    """Live reservoir level and flows, with the rain-driven 14-day outlook."""
+    st.markdown("##### Reservoir level and flows")
+    try:
+        live = tg.fetch_three_gorges_live()
+    except Exception as e:
+        st.markdown(status_banner(f"Live reservoir data unavailable from the Yangtze hydrology "
+                                  f"bureau (cjh.com.cn). ({e})", "warning"), unsafe_allow_html=True)
+        return
+    level, inflow, outflow = live["level_m"], live["inflow_m3s"], live["outflow_m3s"]
+    st.caption(f"Reading of {live['time']:%d %b %Y %H:%M} Beijing time · Yangtze hydrology bureau "
+               "(Changjiang Water Resources Commission).")
+
+    cards = [raw_kpi_card("Level", f"{level:.2f} m"),
+             raw_kpi_card("Below full pool (175 m)", f"{tg.NORMAL_POOL_M - level:.2f} m")]
+    if inflow is not None and outflow is not None:
+        net = inflow - outflow
+        cards += [raw_kpi_card("Inflow", f"{inflow:,.0f} m³/s"),
+                  raw_kpi_card("Outflow", f"{outflow:,.0f} m³/s"),
+                  raw_kpi_card("Net (in − out)", f"{net:+,.0f} m³/s",
+                               "kpi-card-cool" if net >= 0 else "kpi-card-warning"),
+                  raw_kpi_card("Est. output", f"{tg.estimated_output_gw(level, outflow):.1f} GW")]
+    for col, card in zip(st.columns(len(cards)), cards):
+        col.markdown(card, unsafe_allow_html=True)
+    if inflow is None or outflow is None:
+        st.info("The bureau has not published inflow / outflow with this reading, so no outlook can be drawn.")
+        return
+
+    history = tg.load_three_gorges_history()
+    try:
+        precip_df = coal_views.load_three_gorges_precip_frame()
+    except Exception:
+        precip_df = pd.DataFrame()
+    step = 100
+    start = tg.recent_balance(history, live)
+    basis = ("default = this reading's outflow" if start["basis"] == "single"
+             else f"default = {start['basis']} average implied by the level change")
+    assumed = st.slider(f"Assumed outflow over the outlook (m³/s) — the operator's decision, {basis}",
+                        min_value=4000, max_value=45000, step=step,
+                        value=int(min(max(round(start["outflow_m3s"] / step) * step, 4000), 45000)),
+                        key="tg_outflow")
+    outlook = tg.build_outlook(precip_df, live, float(assumed), start["inflow_m3s"])
+
+    if not outlook.empty:
+        end, days = outlook.iloc[-1], len(outlook)
+        chg = end["level_m"] - level
+        vs_normal = end["level_m"] - end["level_normal_rain_m"]
+        st.markdown(status_banner(
+            f"At {assumed:,} m³/s outflow the level reaches about {end['level_m']:.1f} m in {days} days "
+            f"({chg:+.1f} m), with inflow moving from {start['inflow_m3s']:,.0f} to about {end['inflow_m3s']:,.0f} m³/s. "
+            f"That is {vs_normal:+.2f} m against the same balance with normal rain.",
+            "good" if vs_normal >= 0 else "warning"), unsafe_allow_html=True)
+    else:
+        st.info("No catchment rain forecast available, so only the live reading is shown.")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.plotly_chart(tg.make_level_chart(history, live, outlook), use_container_width=True)
+    with c2:
+        st.plotly_chart(tg.make_flow_chart(history, live, outlook, float(assumed), start["inflow_m3s"]), use_container_width=True)
+    if start["basis"] == "single":
+        st.caption("Fewer than three stored daily readings: the outlook starts from this single reading. "
+                   "It is taken at one hour and outflow follows the daily power cycle, so the drawdown "
+                   "can be overstated. History builds up one point per day once lpg_desk_refresh.py "
+                   "has run (table three_gorges_levels); the outlook then starts from the 7-day balance.")
+    with st.expander("How the outlook is built, and how far to trust it"):
+        gauges = [f"{name} {v:,.0f} m³/s" for name, v in (("Cuntan (Yangtze)", live.get("cuntan_m3s")),
+                                                           ("Wulong (Wu river)", live.get("wulong_m3s"))) if v]
+        st.markdown(
+            "- **Inflow** starts at today's observed inflow and moves in proportion to a rain index: "
+            "catchment rainfall (ERA5 actuals, then the 14-day ECMWF-ENS mean) passed through a fast "
+            "(~7 day) and a slow (~60 day) store. It is anchored on today's reading, not calibrated on "
+            "past inflows, because no inflow history is stored yet.\n"
+            "- **Level** is a water balance: storage changes by inflow minus the assumed outflow, and is "
+            "read back through the published level-storage curve (17.15 bn m³ at 145 m, 39.3 bn m³ at 175 m).\n"
+            "- **Checked** against October 2026 readings using the observed flows: the balance alone "
+            "drifted about 0.5 m over 14 days. Inflow-forecast error comes on top of that and has not "
+            "been measured.\n"
+            "- **Not modelled**: releases from the upstream cascade (Xiangjiaba, Xiluodu, Baihetan, "
+            "Wudongde), which set most of the dry-season inflow, and the operator's outflow decisions. "
+            "The estimated output is head × outflow, indicative only.\n"
+            + (f"- **Upstream gauges now**: {', '.join(gauges)}. Their sum arrives at the dam within "
+               "about two days, so it is the best short-range check on the inflow line." if gauges else ""))
+
+
 def render_three_gorges():
     st.markdown("#### HYDRO — THREE GORGES / UPPER YANGTZE")
     st.caption("Rainfall over the catchment upstream of the Three Gorges Dam (~1M km²). Wet = more "
                "Chinese hydro output and less thermal coal burn; dry = the reverse. "
                "Source: ERA5 + ECMWF-ENS via the coal sandbox.")
+    _render_three_gorges_reservoir()
+    st.divider()
     _render_watershed_block(
         coal_views.load_three_gorges_precip_frame, "Three Gorges", "Catchment precipitation vs normal",
         "Area-average daily precipitation since 1 January against the day-of-year climatology, "
