@@ -1,4 +1,6 @@
-"""Configuration — LPG Desk Weather Dashboard.
+"""Configuration — Global Weather Dashboard (LPG-desk sections).
+
+Coal-desk regions, cities and season rules live in coal/config.py.
 
 Covers: US HDD by PADD, Asia HDD (Japan/Korea/China), India precipitation,
 Gatun Lake analog forecast, PADD 3 coastal temperatures, hurricanes
@@ -33,8 +35,9 @@ def _assign_categorical_colors(names, priority: list[str] = ()) -> dict[str, str
 HDD_BASE_TEMP = 18.0       # °C — Heating Degree Day base
 SEASON_START_MONTH = 10    # HDD season starts October
 SEASON_START_DAY = 1
-SEASON_START_DOY = 274     # Oct 1 day-of-year (non-leap); season runs [274..365] + [1..90]
-SEASON_END_DOY = 90        # Mar 31 day-of-year (non-leap)
+SEASON_START_DOY = 274     # Oct 1 day-of-year (non-leap); season runs [274..365] + [1..105]
+SEASON_END_DOY = 105       # Apr 15 day-of-year (non-leap) — keep in sync with lpg_desk_refresh.py
+SEASON_LABEL = "Oct 1 – Apr 15"
 HIST_START_YEAR = 2000
 HIST_END_YEAR = 2025
 
@@ -64,7 +67,7 @@ def hdd_season_day_index(day_of_year: int) -> int:
 
 
 def is_in_hdd_season(dt=None) -> bool:
-    """True if dt (default: today) falls within the Oct1-Mar31 HDD season."""
+    """True if dt (default: today) falls within the Oct1-Apr15 HDD season."""
     ts = pd.Timestamp(dt) if dt is not None else pd.Timestamp.today()
     doy = ts.dayofyear
     return doy >= SEASON_START_DOY or doy <= SEASON_END_DOY
@@ -148,6 +151,11 @@ def gas_weight_season(month: int) -> str:
 RUN_WINDOWS = [("Day 0-4", 0, 4), ("Day 5-9", 5, 9), ("Day 10-14", 10, 14)]
 RUN_TOTAL_LABEL = "Total"
 
+# Unpublished beta pages. Off unless the env var is set (e.g. in a local shell or a
+# non-prod app.yaml); the page is not even registered in the nav when off.
+import os as _os
+ENABLE_LDZ_MODEL = _os.environ.get("ENABLE_LDZ_MODEL", "").strip().lower() in ("1", "true", "yes", "on")
+
 US_LAT_MIN, US_LAT_MAX = 24.0, 50.0
 US_LON_MIN, US_LON_MAX = -125.0, -65.0
 
@@ -223,7 +231,12 @@ ASIA_REGION_MAP: dict[str, list[str]] = {
 }
 
 ASIA_COLORS: dict[str, str] = dict(zip(ASIA_REGION_MAP.keys(), CATEGORICAL))
-DEFAULT_ASIA_REGIONS = list(ASIA_REGION_MAP.keys())
+# China is shown on its own page with the coal desk's definition (China North /
+# Central / South, coal/config.py) and the coal desk's charts, so the Asia HDD
+# page only offers the non-China regions. The China rows are still built by the
+# refresh job and still feed the LPG AI brief.
+ASIA_HDD_PAGE_REGIONS = [r for r in ASIA_REGION_MAP if not r.startswith('China')]
+DEFAULT_ASIA_REGIONS = list(ASIA_HDD_PAGE_REGIONS)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 3: INDIA PRECIPITATION ANOMALY
@@ -310,6 +323,12 @@ ONI_SEASON_CENTRE_MONTH = {
 # the box below is rounded outward onto the 0.5-degree Meteomatics grid so the
 # area-average actually has grid points to average over.
 PANAMA_CATCHMENT = {"lat_min": 8.5, "lat_max": 10.0, "lon_min": -80.5, "lon_max": -79.0}
+
+# ─── Hydro: Kalimantan ───────────────────────────────────────────────────────
+# Interior of Indonesian Borneo (Kayan, Mahakam, Barito, Kapuas basins) — hydro
+# inflow and the river levels coal barging depends on. Keep in sync with
+# KALIMANTAN_BOX in lpg_desk_refresh.py.
+KALIMANTAN_CATCHMENT = {"lat_min": -3.5, "lat_max": 3.5, "lon_min": 110.0, "lon_max": 117.5}
 
 # Windows the "wetter/drier than normal" verdict is computed over. The 30-day
 # lookback is what has already landed in the lake; the forecast window is what

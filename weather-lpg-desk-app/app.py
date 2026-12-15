@@ -1,16 +1,22 @@
-"""LPG Desk Weather Dashboard — Trader Edition
+"""Global Weather Dashboard (formerly the LPG Desk Weather Dashboard).
 
-Sections (picked from the sidebar):
-  1. US HDD by PADD        — Cumulative HDD + run comparison
-  2. Asia HDD              — Japan, South Korea, China (N/E/S)
-  3. India Precipitation   — Anomaly vs climatology
-  4. Panama Canal          — Gatun level, El Nino / ENSO forecasts, watershed rain
-  5. PADD 3 Coastal Temps  — Export terminal freeze risk
-  6. Hurricanes            — US Gulf/Atlantic + NW Australia cyclones
-  7. North Africa Wind     — Tangier-Algeria-Port Said corridor
+One app for the LPG and coal desks. The sidebar is organised by weather theme,
+not by desk; desk-specific definitions are kept where they matter (see below).
 
-A separate "Generate AI Brief" button (not a section) sits below the nav —
-one click both switches to that view and runs the 6-agent analysis.
+  Demand     US HDD by PADD · Asia HDD (Japan / Korea) · China degree days ·
+             Regional degree days · US Demand Δ (beta, env-gated)
+  Hydro      Three Gorges · India · Kalimantan
+  Logistics  Panama Canal · Rhine (Kaub) · PADD 3 coastal temps · N. Africa wind
+  Hazards    Tropical cyclones
+  Maps       Forecast anomaly maps
+
+LPG-desk sections live in this file (+ _data / _charts / _config). Coal-desk
+sections live in the coal/ package and keep the coal desk's region definitions
+and chart style — China in particular uses the coal split (North/Central/South)
+everywhere.
+
+A separate "Generate AI Brief" button (not a section) sits below the nav, with
+a desk picker: the LPG and coal briefs use different agents and prompts.
 """
 from __future__ import annotations
 
@@ -23,9 +29,11 @@ from _config import (
     ASIA_REGION_MAP, DEFAULT_ASIA_REGIONS,
     INDIA_SUBREGIONS,
     PADD3_COASTAL_CITIES, DEFAULT_PADD3_CITIES,
+    ASIA_HDD_PAGE_REGIONS, SEASON_LABEL, KALIMANTAN_CATCHMENT,
     FREEZE_THRESHOLD_C,
     NAFRICA_WIND_CORRIDOR, DEFAULT_NAFRICA_PORTS, WIND_GALE_MS,
     HDD_BASE_TEMP, GAS_DEMAND_WEIGHTS, US_WEIGHTED_LABEL, gas_weight_season,
+    ENABLE_LDZ_MODEL, RUN_WINDOWS,
     GATUN_ANALOG_YEARS, GATUN_RESTRICTION_FT, GATUN_RATE_SURCHARGE_FT,
     GATUN_FORECAST_METHODS, GATUN_COMPOSITE_YEARS, GATUN_FALLBACK_ANALOG_YEARS,
     GATUN_ENSO_HORIZON_DAYS, GATUN_ENSO_INDEX_BAND, GATUN_ENSO_DECAY_MONTHS,
@@ -42,14 +50,15 @@ from _data import (
     load_gatun_lake_levels, build_gatun_analog_overlays, build_gatun_analog_extension,
     build_gatun_composite_forecast, build_gatun_enso_index_forecast,
     load_oni_monthly, oni_to_daily, list_el_nino_onset_years,
-    load_panama_precip_anomaly, summarize_panama_precip,
+    load_panama_precip_anomaly, load_watershed_precip_anomaly, summarize_panama_precip,
     load_padd3_coastal_temps,
     load_hurricane_data,
     load_nafrica_wind,
+    load_ldz_v2_inputs,
 )
 from _ai_lpg_brief import generate_lpg_brief, brief_to_html_bullets
 from _charts import (
-    make_hdd_season_chart, make_hdd_run_totals_chart, make_hdd_run_change_chart,
+    make_hdd_season_chart, make_hdd_run_totals_chart, make_hdd_run_change_chart, make_ldz_change_chart,
     make_asia_hdd_season_chart, make_asia_hdd_bar_chart,
     make_asia_hdd_region_chart, make_asia_hdd_comparison_chart,
 
@@ -61,10 +70,11 @@ from _charts import (
     make_wind_corridor_chart, make_wind_exceedance_chart,
 )
 from _style import CUSTOM_CSS
+from coal import views as coal_views
 
 
 st.set_page_config(
-    page_title="LPG Desk — Weather Dashboard",
+    page_title="Global Weather Dashboard",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -208,7 +218,7 @@ def render_us_hdd(view: str = "Forecast"):
     """US HDD page. view: 'Forecast' (14-day vs 10-yr avg + run comparison)
     or 'Season so far' (cumulative-to-date vs normal + season charts)."""
     st.markdown(f"#### US HEATING DEGREE DAYS — {view.upper()}")
-    st.caption(f"Base {HDD_BASE_TEMP:.0f}°C. Season Oct 1 – Mar 31. Source: ERA5 + EC-ens forecast.")
+    st.caption(f"Base {HDD_BASE_TEMP:.0f}°C. Season {SEASON_LABEL}. Source: ERA5 + EC-ens forecast.")
 
     try:
         season_df = load_hdd_season()
@@ -308,7 +318,8 @@ def render_asia_hdd(view: str = "Forecast"):
     """Asia HDD page. view: 'Forecast' (14-day vs 10-yr avg + run comparison)
     or 'Season so far' (cumulative-to-date vs normal + season charts)."""
     st.markdown(f"#### ASIA HEATING DEGREE DAYS — {view.upper()}")
-    st.caption("Population-weighted HDD. Japan, South Korea, China North/East/South.")
+    st.caption(f"Population-weighted HDD, season {SEASON_LABEL}. Japan and South Korea — China is on "
+               "its own page (Demand → China Degree Days), on the coal desk's regional split.")
 
     try:
         season_df = load_asia_hdd_season()
@@ -320,7 +331,7 @@ def render_asia_hdd(view: str = "Forecast"):
         return
 
     selected = st.multiselect(
-        "Regions", list(ASIA_REGION_MAP.keys()), DEFAULT_ASIA_REGIONS,
+        "Regions", ASIA_HDD_PAGE_REGIONS, DEFAULT_ASIA_REGIONS,
         key="asia_regions", label_visibility="collapsed",
     )
     if not selected:
@@ -365,8 +376,10 @@ def render_asia_hdd(view: str = "Forecast"):
 # TAB 3: INDIA PRECIPITATION ANOMALY
 # ══════════════════════════════════════════════════════════════════════════════
 def render_india_precip():
-    st.markdown("#### INDIA PRECIPITATION ANOMALY")
-    st.caption("Precipitation vs ERA5 day-of-year climatology, actual + 14-day forecast.")
+    st.markdown("#### HYDRO — INDIA PRECIPITATION")
+    st.caption("Precipitation vs day-of-year climatology by sub-region, actual + 14-day forecast. "
+               "Monsoon rainfall sets reservoir inflow and hydro output — and, through it, "
+               "thermal coal burn and LPG logistics.")
 
     try:
         anom_df = load_india_precip_anomaly()
@@ -607,26 +620,28 @@ def _render_forecast_verdict(series):
     st.markdown(status_banner(msg, level), unsafe_allow_html=True)
 
 
-def _render_panama_precip():
-    """Watershed rainfall vs normal — the upstream driver of the level charts above."""
-    st.markdown("##### Watershed precipitation vs normal")
-    st.caption("Area-average rainfall over the Gatun / Alhajuela catchment against its "
-               "2000-2024 day-of-year normal. Rain into this catchment is the lake's only "
-               "inflow, so a sustained dry departure leads the level down by weeks to months.")
+def _render_watershed_block(load_fn, label: str, heading: str, caption: str, table_hint: str = ""):
+    """Catchment rainfall vs normal: KPI row, forecast verdict, daily + cumulative charts.
+
+    Shared by the Panama Canal page and every Hydro page. `load_fn` returns the
+    watershed frame (delivery_date, source, precip_mm, precip_clim_mm,
+    precip_clim_std_mm); `table_hint` names the sandbox table to (re)build when
+    the load fails.
+    """
+    st.markdown(f"##### {heading}")
+    st.caption(caption)
 
     try:
-        precip_df = load_panama_precip_anomaly()
+        precip_df = load_fn()
     except Exception as e:
-        st.markdown(
-            status_banner("Watershed precipitation unavailable. If panama_precip_anomaly has "
-                          "not been built yet, run lpg_desk_refresh.py in Databricks to "
-                          f"populate it. ({e})", "warning"),
-            unsafe_allow_html=True,
-        )
+        hint = (f" If {table_hint} has not been built yet, run lpg_desk_refresh.py in "
+                "Databricks to populate it.") if table_hint else ""
+        st.markdown(status_banner(f"{label} precipitation unavailable.{hint} ({e})", "warning"),
+                    unsafe_allow_html=True)
         return
 
     if precip_df.empty:
-        st.info("No Panama watershed precipitation data available.")
+        st.info(f"No {label} precipitation data available.")
         return
 
     summary = summarize_panama_precip(precip_df)
@@ -664,9 +679,54 @@ def _render_panama_precip():
 
     c1, c2 = st.columns(2)
     with c1:
-        st.plotly_chart(make_panama_precip_chart(precip_df), use_container_width=True)
+        st.plotly_chart(make_panama_precip_chart(precip_df, label), use_container_width=True)
     with c2:
-        st.plotly_chart(make_panama_precip_departure_chart(precip_df), use_container_width=True)
+        st.plotly_chart(make_panama_precip_departure_chart(precip_df, label), use_container_width=True)
+
+
+def _render_panama_precip():
+    """Watershed rainfall vs normal — the upstream driver of the level charts above."""
+    _render_watershed_block(
+        load_panama_precip_anomaly, "Canal Watershed", "Watershed precipitation vs normal",
+        "Area-average rainfall over the Gatun / Alhajuela catchment against its day-of-year "
+        "normal. Rain into this catchment is the lake's only inflow, so a sustained dry "
+        "departure leads the level down by weeks to months.",
+        table_hint="panama_precip_anomaly",
+    )
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# HYDRO: THREE GORGES · KALIMANTAN  (India = render_india_precip above)
+# ══════════════════════════════════════════════════════════════════════════════
+def render_three_gorges():
+    st.markdown("#### HYDRO — THREE GORGES / UPPER YANGTZE")
+    st.caption("Rainfall over the catchment upstream of the Three Gorges Dam (~1M km²). Wet = more "
+               "Chinese hydro output and less thermal coal burn; dry = the reverse. "
+               "Source: ERA5 + ECMWF-ENS via the coal sandbox.")
+    _render_watershed_block(
+        coal_views.load_three_gorges_precip_frame, "Three Gorges", "Catchment precipitation vs normal",
+        "Area-average daily precipitation since 1 January against the day-of-year climatology, "
+        "with the 14-day ECMWF-ENS forecast.",
+    )
+    st.divider()
+    if st.toggle("Show 15-day precipitation-deviation maps (catchment outlined)", key="tg_maps"):
+        coal_views.render_three_gorges_maps()
+
+
+def render_kalimantan():
+    st.markdown("#### HYDRO — KALIMANTAN")
+    box = KALIMANTAN_CATCHMENT
+    st.caption("Rainfall over the interior river basins of Indonesian Borneo (Kayan, Mahakam, Barito, "
+               "Kapuas): hydro inflow, and the river levels coal barging depends on. "
+               f"Box {box['lat_min']:+.1f}° to {box['lat_max']:+.1f}° lat, "
+               f"{box['lon_min']:.1f}° to {box['lon_max']:.1f}° E.")
+    _render_watershed_block(
+        lambda: load_watershed_precip_anomaly("kalimantan_precip_anomaly"),
+        "Kalimantan", "Basin precipitation vs normal",
+        "Area-average daily precipitation against its day-of-year normal (ERA5 actuals + "
+        "14-day ECMWF-ENS forecast).",
+        table_hint="kalimantan_precip_anomaly",
+    )
 
 
 def render_gatun_lake():
@@ -755,7 +815,16 @@ def render_padd3_coastal():
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 6: HURRICANES
 # ══════════════════════════════════════════════════════════════════════════════
-def render_hurricanes():
+HURRICANE_VIEWS = ["Global", "US Gulf & NW Australia"]
+
+
+def render_hurricanes(view: str = "Global"):
+    """Tropical cyclones. 'Global' = every basin (NHC + JTWC + IBTrACS, coal loader);
+    'US Gulf & NW Australia' = the two LPG export basins with observed tracks."""
+    if view == "Global":
+        st.markdown("#### TROPICAL CYCLONES — GLOBAL")
+        coal_views.render_global_hurricanes()
+        return
     st.markdown("#### TROPICAL CYCLONES — US GULF/ATLANTIC & NW AUSTRALIA")
     st.caption(
         "Live active-storm tracking (NHC + IBTrACS). LPG export/loading disruption risk. "
@@ -1120,6 +1189,140 @@ def render_lpg_brief(auto_generate: bool = False):
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# US GAS-DEMAND CHANGE MODEL  (BETA — only registered when ENABLE_LDZ_MODEL is set)
+# ══════════════════════════════════════════════════════════════════════════════
+_LDZ_SERIES_COLORS = {
+    "US L48": "#1c1e21", "Northeast": "#1f6feb", "Midwest": "#d9480f",
+    "South": "#2b8a3e", "West": "#7048e8", "Power burn (CDD)": "#c2255c",
+}
+
+
+def _ldz_change_section(change: pd.DataFrame, names: list[str], split_note: str) -> None:
+    """Headline totals + one bar chart per series (shared by v1 and v2)."""
+    total = change[(change["series"] == "US L48") & (change["window"] == "Total")]
+    cols = st.columns(max(len(total), 1))
+    for c, (_, r) in zip(cols, total.iterrows()):
+        c.metric(f"L48 · {r['pair']} · {int(r['n_days'])} days", f"{r['change_mmcfd']:+,.0f} MMcf/d",
+                 help="Mean daily change in modelled demand over all forecast days both runs cover.")
+    st.divider()
+    st.markdown("##### Run-over-run change by window (mean MMcf/d per day)")
+    st.caption(split_note)
+    grid = st.columns(3)
+    for i, name in enumerate(n for n in names if n in change["series"].unique()):
+        with grid[i % 3]:
+            with st.container(border=True):
+                st.markdown(f"**{name}**")
+                st.plotly_chart(make_ldz_change_chart(change[change["series"] == name], name,
+                                                      _LDZ_SERIES_COLORS.get(name)),
+                                use_container_width=True)
+
+
+def _ldz_performance(spec: dict) -> None:
+    """Validation numbers stored in ldz_model_v2.json by fit_ldz_v2.py."""
+    perf = spec.get("perf") or {}
+    cv, v1, bt = perf.get("cv", {}), perf.get("v1_reference"), perf.get("backtest")
+    if not cv:
+        return
+    with st.expander("Model performance (out-of-sample)", expanded=False):
+        w, y = cv["winter"], cv["year"]
+        rows = [("5-day change error (MMcf/d)", "mae_d5", "{:,.0f}"), ("1-day change error (MMcf/d)", "mae_d1", "{:,.0f}"),
+                ("Correlation of 5-day changes", "corr_d5", "{:.3f}"), ("Level error (MMcf/d)", "level_mae", "{:,.0f}"),
+                ("Level error (%)", "mape", "{:.1f}%"), ("R² (level)", "r2", "{:.3f}")]
+        tbl = pd.DataFrame({
+            "Metric": [r[0] for r in rows],
+            "v1 (PADD boxes), winter": [r[2].format(v1[r[1]]) if v1 and r[1] in v1 else "–" for r in rows],
+            "v2, winter": [r[2].format(w[r[1]]) for r in rows],
+            "v2, full year": [r[2].format(y[r[1]]) for r in rows],
+        })
+        st.markdown("**Cross-validation** — each winter 2019-20…2025-26 predicted by a model trained only on earlier years.")
+        st.dataframe(tbl, hide_index=True, use_container_width=True)
+        st.caption(f"For scale: assuming no change gives a 5-day change error of {w['zero_change_mae_d5']:,.0f} MMcf/d in winter "
+                   f"and {y['zero_change_mae_d5']:,.0f} over the full year.")
+        if bt:
+            r = bt["revision"]
+            st.markdown(f"**Back-test on archived EC-ens runs** — {bt['period']}, model fitted only on data before "
+                        f"{bt['fitted_before']}; {bt['n_run_days']} days, 00Z vs 12Z cycle, compared with LSEG's ECMWF-ens demand forecast.")
+            lead = pd.DataFrame([
+                {"Lead": k, "Revision corr. vs LSEG": f"{v['corr']:.2f}", "Same sign as LSEG": f"{v['sign_agree']:.0%}",
+                 "Forecast error, ours": f"{bt['forecast_skill'][k]['mae_ours']:,.0f}",
+                 "Forecast error, LSEG": f"{bt['forecast_skill'][k]['mae_lseg']:,.0f}"}
+                for k, v in r["by_lead"].items()])
+            st.dataframe(lead, hide_index=True, use_container_width=True)
+            st.caption(f"All leads: revision correlation {r['corr']:.2f}, same sign on large revisions {r['sign_agree_big']:.0%}, "
+                       f"window-average correlation {r['window_corr']:.2f}. Forecast errors are MMcf/d after removing each "
+                       "source's average bias over the winter.")
+
+
+def _render_ldz_v2(model) -> None:
+    from _ldz_v2 import regrid_windows, city_indices, run_changes
+    from _ldz_cities import CITY_DF
+    sp = model.spec
+    hist_raw, runs_raw = load_ldz_v2_inputs()
+    if runs_raw.empty or runs_raw["run_rank"].nunique() < 2:
+        raise RuntimeError("fewer than two EC-ens runs available")
+    rg = lambda df: regrid_windows(df, sp["day_start_hour_utc"], sp["ts_is_window_end"])
+    hist_ind = city_indices(rg(hist_raw[["lat", "lon", "ts", "t"]]))
+    runs_ind = city_indices(rg(runs_raw[["run_rank", "lat", "lon", "ts", "t"]]), extra_keys=["run_rank"])
+    run_inds = {int(k): g.droplevel("run_rank") for k, g in runs_ind.groupby(level="run_rank")}
+    oldest = run_inds[max(run_inds)]
+    seed = pd.concat([hist_ind, oldest[~oldest.index.isin(hist_ind.index)]]).sort_index()
+    run_ts = runs_raw.groupby("run_rank")["run_ts"].first()
+    cyc = lambda t: "12Z" if t.hour >= 15 else "00Z"
+    labels = {k: f"{t:%d %b} {cyc(t)}" for k, t in run_ts.items()}
+    change = run_changes(model, seed, run_inds, labels, RUN_WINDOWS, start_day=run_ts[1].floor("D"))
+    if change.empty:
+        raise RuntimeError("runs have no forecast days in common")
+    st.caption(
+        f"v2 — gas-weighted temperatures at {len(CITY_DF)} US cities (Meteomatics ERA5 / EC-ens), regional heating "
+        f"curves + power-burn cooling, fitted {sp['fitted_on']} on {sp['fit_start'][:4]}–{sp['fit_end'][:4]} LSEG demand "
+        f"(year-round). Day 0 = {run_ts[1]:%d %b}. Runs: " + ", ".join(labels[k] for k in sorted(labels)) + "."
+    )
+    _ldz_change_section(change, list(_LDZ_SERIES_COLORS),
+                        "Regional bars + power burn sum to the L48 bar. 12Z and 00Z runs are put on the same days "
+                        "before comparing, so the change is the forecast changing, not the window shifting.")
+    _ldz_performance(sp)
+
+
+def _render_ldz_v1() -> None:
+    from _ldz_model import LdzModel, run_demand_change
+    model = LdzModel.load()
+    if model is None:
+        st.warning("No model file found — run fit_ldz_v2.py (or fit_ldz_model.py for v1).")
+        return
+    st.caption(f"v1 — per-PADD HDD (box averages), winter only, fitted {model.spec['fitted_on']}. "
+               "Uses the dashboard's HDD tables, whose day labels are ~1 day late and whose 12Z runs are "
+               "half a day off the 00Z runs: treat Latest-vs-12h changes with care.")
+    season_df, run_df = load_hdd_season(), load_hdd_run_comparison()
+    if run_df.empty or not is_in_hdd_season(run_df["delivery_date"].min()):
+        st.info("No in-season model-run data available.")
+        return
+    change = run_demand_change(model, season_df, run_df, RUN_WINDOWS)
+    if change.empty:
+        st.info("Not enough overlapping runs to compute a change.")
+        return
+    _ldz_change_section(change, ["US L48"] + model.padds, "Per-PADD bars sum to the L48 bar.")
+
+
+def render_ldz_change():
+    """Run-over-run change in modelled US L48 gas demand (MMcf/d). v2 if its model and inputs
+    are available, otherwise the v1 PADD model."""
+    from _ldz_v2 import LdzModelV2
+    st.markdown("#### US GAS DEMAND — MODELLED CHANGE BETWEEN RUNS  ·  BETA")
+    st.caption("How much each new EC-ens run moves US L48 gas demand versus the previous run — not the demand level.")
+    model = LdzModelV2.load()
+    if model is not None:
+        try:
+            _render_ldz_v2(model)
+            return
+        except Exception as e:
+            st.warning(f"v2 inputs unavailable ({e}) — falling back to the v1 PADD model.")
+    try:
+        _render_ldz_v1()
+    except Exception as e:
+        st.error(f"Failed to load HDD data: {e}")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # MAIN LAYOUT
 # ══════════════════════════════════════════════════════════════════════════════
 from datetime import datetime, timezone
@@ -1133,9 +1336,9 @@ st.markdown(f"""
 <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
     <div>
         <span style="font-size:1.7rem; font-weight:800; letter-spacing:-0.03em; color:var(--text-primary);">
-            LPG Desk</span>
+            Global Weather</span>
         <span style="font-size:1.7rem; font-weight:300; letter-spacing:-0.03em; color:var(--text-muted); margin-left:8px;">
-            Weather Intelligence</span>
+            Dashboard</span>
     </div>
     <div style="display:flex; align-items:center; gap:12px;">
         <span style="display:inline-flex; align-items:center; gap:6px; padding:4px 12px;
@@ -1151,37 +1354,70 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-PAGES = {
-    "US HDD": render_us_hdd,
-    "Asia HDD": render_asia_hdd,
-    "India Precipitation": render_india_precip,
-    "Panama Canal": render_gatun_lake,
-    "PADD 3 Coastal": render_padd3_coastal,
-    "Hurricanes": render_hurricanes,
-    "N. Africa Wind": render_nafrica_wind,
+# ─── Navigation: theme -> page -> (optional) in-page view ──────────────────────
+# Organised by weather theme, not by desk. Each renderer takes no argument, or
+# the selected view when the page is listed in PAGE_VIEWS.
+THEMES: dict[str, dict] = {
+    "Demand": {
+        "US HDD": render_us_hdd,
+        "Asia HDD": render_asia_hdd,
+        "China Degree Days": coal_views.render_china_degree_days,
+        "Regional Degree Days": coal_views.render_regional_degree_days,
+    },
+    "Hydro": {
+        "Three Gorges": render_three_gorges,
+        "India": render_india_precip,
+        "Kalimantan": render_kalimantan,
+    },
+    "Logistics": {
+        "Panama Canal": render_gatun_lake,
+        "Rhine — Kaub": coal_views.render_kaub_levels,
+        "PADD 3 Coastal": render_padd3_coastal,
+        "N. Africa Wind": render_nafrica_wind,
+    },
+    "Hazards": {
+        "Tropical Cyclones": render_hurricanes,
+    },
+    "Maps": {
+        "Anomaly Maps": coal_views.render_anomaly_maps,
+    },
 }
 
-# Sections that open a sub-menu under their sidebar entry when selected.
-SUBPAGES = {
+if ENABLE_LDZ_MODEL:
+    THEMES["Demand"]["US Demand Δ (beta)"] = render_ldz_change
+
+# Pages with more than one view get a horizontal switch at the top of the page.
+PAGE_VIEWS = {
     "US HDD": ["Forecast", "Season so far"],
     "Asia HDD": ["Forecast", "Season so far"],
+    "China Degree Days": coal_views.DD_VIEWS,
+    "Regional Degree Days": coal_views.DD_VIEWS,
+    "Tropical Cyclones": HURRICANE_VIEWS,
 }
 
-# One radio holds both levels: the active section's sub-items are spliced in
-# right under it. Its key carries a generation counter, because radio state is
-# stored by option *index* — a changed option list (or a click that needs
-# normalising, see below) must start a fresh widget rather than reuse stale state.
-nav_parent = st.session_state.get("nav_parent", "US HDD")
+# Themes that open a sub-menu of pages under their sidebar entry when selected;
+# a single-page theme goes straight to its page.
+SUBPAGES = {theme: list(pages) for theme, pages in THEMES.items() if len(pages) > 1}
+_DEFAULT_THEME = next(iter(THEMES))
+
+# One radio holds both levels: the active theme's pages are spliced in right
+# under it. Its key carries a generation counter, because radio state is stored
+# by option *index* — a changed option list (or a click that needs normalising,
+# see below) must start a fresh widget rather than reuse stale state.
+nav_parent = st.session_state.get("nav_parent", _DEFAULT_THEME)
+if nav_parent not in THEMES:
+    nav_parent = _DEFAULT_THEME
 nav_sub = st.session_state.get("nav_sub", SUBPAGES.get(nav_parent, [None])[0])
 nav_gen = st.session_state.get("nav_gen", 0)
 nav_options = []
-for _page in PAGES:
-    nav_options.append((_page, None))
-    if _page == nav_parent:
-        nav_options += [(_page, _s) for _s in SUBPAGES.get(_page, [])]
+for _theme in THEMES:
+    nav_options.append((_theme, None))
+    if _theme == nav_parent:
+        nav_options += [(_theme, _s) for _s in SUBPAGES.get(_theme, [])]
 _current = (nav_parent, nav_sub) if nav_parent in SUBPAGES else (nav_parent, None)
 if _current not in nav_options:
-    _current = nav_options[0]
+    _current = (nav_parent, SUBPAGES[nav_parent][0]) if nav_parent in SUBPAGES else nav_options[0]
+    nav_sub = _current[1]
 
 def _subnav_css(options: list, current: tuple) -> str:
     """Style the spliced-in sub-items as an indented, dot-less sub-list under
@@ -1215,21 +1451,24 @@ with st.sidebar:
     st.divider()
     # A separate, distinct action (not a section to browse) — one click both
     # switches to this view and runs the analysis, instead of navigate-then-Generate.
+    # A selectbox (not a radio) on purpose: the nav CSS above styles sidebar radios.
+    brief_desk = st.selectbox("AI brief for", ["LPG desk", "Coal desk"], key="brief_desk")
     generate_clicked = st.button(
         "Generate AI Brief", type="primary", use_container_width=True, key="ai_brief_sidebar_btn",
     )
 
 new_parent, new_sub = nav_choice
 if new_parent != nav_parent or (new_sub is None and new_parent in SUBPAGES):
-    # Moved to another section, or clicked the already-open section's own row:
-    # land on its first sub-view (or keep the current one) and redraw the menu.
+    # Moved to another theme, or clicked the already-open theme's own row:
+    # land on its first page (or keep the current one) and redraw the menu.
     st.session_state["nav_parent"] = new_parent
     st.session_state["nav_sub"] = (nav_sub if new_parent == nav_parent
                                    else SUBPAGES.get(new_parent, [None])[0])
     st.session_state["nav_gen"] = nav_gen + 1
     st.rerun()
+st.session_state["nav_parent"] = new_parent
 st.session_state["nav_sub"] = new_sub if new_parent in SUBPAGES else None
-selected_page = new_parent
+selected_page = new_sub if new_parent in SUBPAGES else next(iter(THEMES[new_parent]))
 
 if generate_clicked:
     st.session_state["show_ai_brief"] = True
@@ -1238,8 +1477,15 @@ elif st.session_state.get("_last_nav_page") != selected_page:
 st.session_state["_last_nav_page"] = selected_page
 
 if st.session_state.get("show_ai_brief"):
-    render_lpg_brief(auto_generate=generate_clicked)
-elif selected_page in SUBPAGES:
-    PAGES[selected_page](st.session_state["nav_sub"])
+    if brief_desk == "Coal desk":
+        coal_views.render_coal_brief(_get_az_credentials, auto_generate=generate_clicked)
+    else:
+        render_lpg_brief(auto_generate=generate_clicked)
 else:
-    PAGES[selected_page]()
+    render_page = THEMES[new_parent][selected_page]
+    if selected_page in PAGE_VIEWS:
+        view = st.radio("View", PAGE_VIEWS[selected_page], horizontal=True,
+                        key=f"view_{selected_page}", label_visibility="collapsed")
+        render_page(view)
+    else:
+        render_page()

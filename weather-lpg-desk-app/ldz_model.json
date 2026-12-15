@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "fitted_on": "2026-12-10",
+  "target": "LSEG US L48 total gas demand (MMcf/d)",
+  "padds": [
+    "PADD 1 - Northeast",
+    "PADD 2 - Midwest",
+    "PADD 3 - South Central",
+    "PADD 4 - Mountain",
+    "PADD 5 - West"
+  ],
+  "half_life_days": 0.0,
+  "knots": {
+    "PADD 1 - Northeast": 13.646920293491906,
+    "PADD 2 - Midwest": 16.074530614522303,
+    "PADD 3 - South Central": 2.528762629801985,
+    "PADD 4 - Mountain": 17.823382001805797,
+    "PADD 5 - West": 10.362735630989487
+  },
+  "features": [
+    "hdd:PADD 1 - Northeast",
+    "hinge:PADD 1 - Northeast",
+    "hdd:PADD 2 - Midwest",
+    "hinge:PADD 2 - Midwest",
+    "hdd:PADD 3 - South Central",
+    "hinge:PADD 3 - South Central",
+    "hdd:PADD 4 - Mountain",
+    "hinge:PADD 4 - Mountain",
+    "hdd:PADD 5 - West",
+    "hinge:PADD 5 - West",
+    "weekday",
+    "non_holiday",
+    "trend"
+  ],
+  "coef": {
+    "hdd:PADD 1 - Northeast": 102.31188150055503,
+    "hinge:PADD 1 - Northeast": 258.4613769882778,
+    "hdd:PADD 2 - Midwest": 744.8472992561688,
+    "hinge:PADD 2 - Midwest": 1216.0428067826913,
+    "hdd:PADD 3 - South Central": 1332.3570029626235,
+    "hinge:PADD 3 - South Central": 704.9799147305492,
+    "hdd:PADD 4 - Mountain": 692.2078246806482,
+    "hinge:PADD 4 - Mountain": 1093.5132343511577,
+    "hdd:PADD 5 - West": 8.62464934641208e-16,
+    "hinge:PADD 5 - West": 6.94795525392744e-21,
+    "weekday": 4713.792651443777,
+    "non_holiday": 3096.936221681844,
+    "trend": 1710.398260499837
+  },
+  "intercept": 32570.994950930653,
+  "n_obs": 2734,
+  "fit_start": "2011-10-01",
+  "fit_end": "2026-03-31",
+  "in_sample_r2": 0.9062330557333063,
+  "in_sample_mae": 4125.668656652509,
+  "cv": {
+    "criterion": "mean 5-day-change MAE over expanding-window winter CV",
+    "chosen": {
+      "half_life": 0.0,
+      "hinge_q": 0.5,
+      "n_test_seasons": 7.0,
+      "level_mae": 4482.024473821396,
+      "mae_d1": 3579.950766173801,
+      "mae_d5": 5242.215856187089,
+      "corr_d5": 0.8630407458825867,
+      "zero_change_mae_d5": 10232.084804099753
+    },
+    "best_linear": {
+      "half_life": 0.0,
+      "hinge_q": NaN,
+      "n_test_seasons": 7.0,
+      "level_mae": 4571.971974829922,
+      "mae_d1": 3620.7808668012253,
+      "mae_d5": 5381.607758939832,
+      "corr_d5": 0.8564751927597181,
+      "zero_change_mae_d5": 10232.084804099753
+    },
+    "grid": [
+      {
+        "half_life": 0.0,
+        "hinge_q": 0.5,
+        "n_test_seasons": 7,
+        "level_mae": 4482.024473821396,
+        "mae_d1": 3579.950766173801,
+        "mae_d5": 5242.215856187089,
+        "corr_d5": 0.8630407458825867,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 0.0,
+        "hinge_q": 0.75,
+        "n_test_seasons": 7,
+        "level_mae": 4533.484359067392,
+        "mae_d1": 3600.545021568286,
+        "mae_d5": 5305.016231402297,
+        "corr_d5": 0.8608384764606741,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 0.0,
+        "hinge_q": NaN,
+        "n_test_seasons": 7,
+        "level_mae": 4571.971974829922,
+        "mae_d1": 3620.7808668012253,
+        "mae_d5": 5381.607758939832,
+        "corr_d5": 0.8564751927597181,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 1.0,
+        "hinge_q": 0.5,
+        "n_test_seasons": 7,
+        "level_mae": 5088.491236541,
+        "mae_d1": 3785.67795259769,
+        "mae_d5": 6360.959827753222,
+        "corr_d5": 0.7899850446721006,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 1.0,
+        "hinge_q": 0.75,
+        "n_test_seasons": 7,
+        "level_mae": 5139.804433128129,
+        "mae_d1": 3813.2824012977226,
+        "mae_d5": 6439.13331190865,
+        "corr_d5": 0.7853028179914239,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 1.0,
+        "hinge_q": NaN,
+        "n_test_seasons": 7,
+        "level_mae": 5226.924178811564,
+        "mae_d1": 3892.6080041814043,
+        "mae_d5": 6615.837509643558,
+        "corr_d5": 0.7709365499365664,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 2.0,
+        "hinge_q": 0.5,
+        "n_test_seasons": 7,
+        "level_mae": 5780.029572784058,
+        "mae_d1": 4029.348470799338,
+        "mae_d5": 7487.502465024591,
+        "corr_d5": 0.689135666690359,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 2.0,
+        "hinge_q": 0.75,
+        "n_test_seasons": 7,
+        "level_mae": 5817.196322132394,
+        "mae_d1": 4043.490276920373,
+        "mae_d5": 7593.657921705047,
+        "corr_d5": 0.6794614263004307,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 2.0,
+        "hinge_q": NaN,
+        "n_test_seasons": 7,
+        "level_mae": 5887.046849313664,
+        "mae_d1": 4116.162973237112,
+        "mae_d5": 7746.447022451978,
+        "corr_d5": 0.6606715049981481,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 3.0,
+        "hinge_q": 0.5,
+        "n_test_seasons": 7,
+        "level_mae": 6291.263093617675,
+        "mae_d1": 4162.569752606064,
+        "mae_d5": 8208.341276820318,
+        "corr_d5": 0.6075473848346343,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 3.0,
+        "hinge_q": 0.75,
+        "n_test_seasons": 7,
+        "level_mae": 6318.150012572167,
+        "mae_d1": 4173.921583657511,
+        "mae_d5": 8303.353805612076,
+        "corr_d5": 0.5973040058501714,
+        "zero_change_mae_d5": 10232.084804099753
+      },
+      {
+        "half_life": 3.0,
+        "hinge_q": NaN,
+        "n_test_seasons": 7,
+        "level_mae": 6349.670052058337,
+        "mae_d1": 4230.293736721735,
+        "mae_d5": 8412.181271739355,
+        "corr_d5": 0.5779512373250396,
+        "zero_change_mae_d5": 10232.084804099753
+      }
+    ]
+  }
+}

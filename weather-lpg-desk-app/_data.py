@@ -790,17 +790,18 @@ def build_gatun_enso_index_forecast(hist_df: pd.DataFrame, proj_df: pd.DataFrame
 # ─── Panama Canal watershed precipitation ────────────────────────────────────────
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def load_panama_precip_anomaly() -> pd.DataFrame:
-    """Canal watershed area-average precipitation vs day-of-year climatology.
+def load_watershed_precip_anomaly(table: str) -> pd.DataFrame:
+    """Watershed area-average precipitation vs day-of-year climatology.
 
-    Populated by lpg_desk_refresh.py from ERA5 actuals + ECMWF-ENS forecast
-    against a 2000-2024 'mix' normal. Columns: delivery_date, source
-    ('actual'/'forecast'), precip_mm, precip_clim_mm, precip_clim_std_mm,
-    deviation_pct.
+    `table` is one of the watershed tables built by build_watershed_precip_table()
+    in lpg_desk_refresh.py (panama_precip_anomaly, kalimantan_precip_anomaly):
+    ERA5 actuals + ECMWF-ENS forecast against a 2000-2025 'mix' normal.
+    Columns: delivery_date, source ('actual'/'forecast'), precip_mm,
+    precip_clim_mm, precip_clim_std_mm, deviation_pct.
     """
     sql = f"""
     SELECT delivery_date, source, precip_mm, precip_clim_mm, precip_clim_std_mm, deviation_pct
-    FROM {SBX_SCHEMA}.panama_precip_anomaly
+    FROM {SBX_SCHEMA}.{table}
     ORDER BY delivery_date
     """
     df = run_query(sql)
@@ -808,6 +809,11 @@ def load_panama_precip_anomaly() -> pd.DataFrame:
         df[c] = pd.to_numeric(df[c], errors="coerce")
     df["delivery_date"] = pd.to_datetime(df["delivery_date"], errors="coerce")
     return df
+
+
+def load_panama_precip_anomaly() -> pd.DataFrame:
+    """Panama Canal watershed (Gatun / Alhajuela catchment)."""
+    return load_watershed_precip_anomaly("panama_precip_anomaly")
 
 
 def summarize_panama_precip(df: pd.DataFrame,
@@ -1120,3 +1126,53 @@ def load_nafrica_wind() -> pd.DataFrame:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["delivery_date"] = pd.to_datetime(df["delivery_date"], errors="coerce")
     return df
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# US GAS-DEMAND MODEL v2 INPUTS (BETA) — city-point temperatures straight from
+# the Meteomatics silver layer (no sandbox table). Raw 24 h windows are returned;
+# _ldz_v2.regrid_windows turns them into days.
+# ══════════════════════════════════════════════════════════════════════════════
+
+_LDZ_ERA5 = "t_mean_2m_24h_c_ecmwf_era5_p1d"
+_LDZ_ENS = "t_mean_2m_24h_c_ecmwf_ens_p1d"
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def load_ldz_v2_inputs(n_runs: int = 3, history_days: int = 30) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(ERA5 history, latest EC-ens runs) at the v2 city grid points.
+
+    history: lat, lon, ts, t — recent ERA5 (seeds the lag terms).
+    runs:    run_rank (1 = latest), run_ts, lat, lon, ts, t — member-averaged EC-ens windows.
+    """
+    from _ldz_cities import grid_points_sql
+    pts = grid_points_sql()
+    hist = run_query(f"""
+        SELECT latitude AS lat, longitude AS lon, delivery_start AS ts, value AS t
+        FROM dna_prod_silver.meteomatics.temperature
+        WHERE curve_name = '{_LDZ_ERA5}' AND model = 'ecmwf-era5'
+          AND delivery_start >= DATEADD(DAY, -{int(history_days)}, CURRENT_DATE()) AND {pts}
+    """)
+    runs = run_query(f"""
+        WITH run_list AS (
+          SELECT created_at, DENSE_RANK() OVER (ORDER BY created_at DESC) AS run_rank
+          FROM (SELECT DISTINCT created_at FROM dna_prod_silver.meteomatics.temperature_forecast
+                WHERE model = 'ecmwf-ens' AND curve_name = '{_LDZ_ENS}'
+                  AND created_at >= DATEADD(DAY, -4, CURRENT_DATE())
+                  AND latitude = 42.0 AND longitude = -88.0)
+        )
+        SELECT r.run_rank, t.created_at AS run_ts, t.latitude AS lat, t.longitude AS lon,
+               t.delivery_start AS ts, AVG(t.value) AS t
+        FROM dna_prod_silver.meteomatics.temperature_forecast t
+        JOIN run_list r ON t.created_at = r.created_at
+        WHERE r.run_rank <= {int(n_runs)} AND t.model = 'ecmwf-ens' AND t.curve_name = '{_LDZ_ENS}'
+          AND {pts.replace('latitude', 't.latitude').replace('longitude', 't.longitude')}
+        GROUP BY r.run_rank, t.created_at, t.latitude, t.longitude, t.delivery_start
+    """)
+    for df in (hist, runs):
+        for c in ("lat", "lon", "t"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        df["ts"] = pd.to_datetime(df["ts"], utc=True).dt.tz_localize(None)
+    runs["run_rank"] = pd.to_numeric(runs["run_rank"]).astype(int)
+    runs["run_ts"] = pd.to_datetime(runs["run_ts"], utc=True).dt.tz_localize(None)
+    return hist, runs

@@ -41,7 +41,7 @@ def _season_start_year(dates: pd.Series) -> int:
 
 
 def _doy_to_season_date(day_of_year: pd.Series, season_start_year: int) -> pd.Series:
-    """Map an Oct1-Mar31 day-of-year series onto real calendar dates."""
+    """Map an Oct1-Apr15 day-of-year series onto real calendar dates."""
     def _one(doy):
         year = season_start_year if doy >= 274 else season_start_year + 1
         return pd.Timestamp(year=year, month=1, day=1) + pd.Timedelta(days=int(doy) - 1)
@@ -155,7 +155,7 @@ def make_hdd_season_chart(df: pd.DataFrame, padd: str, normal_df: pd.DataFrame =
         if not ndf.empty:
             ndf = ndf.copy()
             ndf["date"] = _doy_to_season_date(ndf["day_of_year"], season_year)
-            ndf = ndf.sort_values("date")   # season order (Oct1->Mar31), not raw day_of_year
+            ndf = ndf.sort_values("date")   # season order (Oct1->Apr15), not raw day_of_year
             ndf["cumulative_hdd_normal"] = ndf["daily_hdd_normal"].cumsum()
             fig.add_trace(go.Scatter(
                 x=ndf["date"], y=ndf["cumulative_hdd_normal"],
@@ -228,6 +228,26 @@ def make_hdd_run_change_chart(change: pd.DataFrame, padd: str) -> go.Figure:
 
     fig.add_hline(y=0, line_color=BASELINE, line_width=1)
     _compact_run_layout(fig, "Run-over-run change (+ = colder)", 230, list(change["change"]), "Δ HDD")
+    return fig
+
+
+def make_ldz_change_chart(change: pd.DataFrame, series: str, color: str | None = None) -> go.Figure:
+    """Modelled US gas-demand change between runs (MMcf/d, mean per day over each
+    window). One bar per run pair; positive = newer run implies higher demand."""
+    fig = _base_fig()
+    base = color or PADD_COLORS.get(series, INK_SECONDARY)
+    for i, pair in enumerate(change["pair"].unique()):
+        pdf = change[change["pair"] == pair]
+        fig.add_trace(go.Bar(
+            x=pdf["window"], y=pdf["change_mmcfd"], name=pair,
+            marker_color=base, opacity=_RUN_OPACITY.get(i + 1, 0.3),
+            text=[f"{v:+,.0f}" for v in pdf["change_mmcfd"]], textposition="outside",
+            customdata=pdf["n_days"],
+            hovertemplate="%{x} · %{y:+,.0f} MMcf/d (mean of %{customdata} days)<extra>%{fullData.name}</extra>",
+        ))
+    fig.add_hline(y=0, line_color=BASELINE, line_width=1)
+    _compact_run_layout(fig, "Modelled demand change (+ = higher demand)", 250,
+                        list(change["change_mmcfd"]), "Δ MMcf/d")
     return fig
 
 
@@ -709,14 +729,14 @@ def make_gatun_composite_chart(hist_df: pd.DataFrame, proj_df: pd.DataFrame,
 
 # ─── Panama Canal watershed precipitation ────────────────────────────────────────
 
-def make_panama_precip_chart(df: pd.DataFrame) -> go.Figure:
+def make_panama_precip_chart(df: pd.DataFrame, label: str = "Canal Watershed") -> go.Figure:
     """Daily catchment rainfall against its day-of-year normal.
 
     Bars carry anomaly polarity — blue above normal, red below — so the wet/dry
     read comes straight off the bar colour, with the gray ±1σ band showing how
     much day-to-day scatter is ordinary for the season.
     """
-    fig = _base_fig("Canal Watershed — Daily Precipitation vs Normal", height=330)
+    fig = _base_fig(f"{label} — Daily Precipitation vs Normal", height=330)
 
     act = df[df["source"] == "actual"].sort_values("delivery_date")
     fcst = df[df["source"] == "forecast"].sort_values("delivery_date")
@@ -734,7 +754,7 @@ def make_panama_precip_chart(df: pd.DataFrame) -> go.Figure:
             fillcolor=_hex_to_rgba(INK_MUTED, 0.18), name="Normal ± 1σ", hoverinfo="skip",
         ))
         fig.add_trace(go.Scatter(
-            x=clim["delivery_date"], y=clim["precip_clim_mm"], name="Normal (2000-24)",
+            x=clim["delivery_date"], y=clim["precip_clim_mm"], name="Normal",
             mode="lines", line=dict(color=INK_MUTED, width=1.2, dash="dash"),
         ))
 
@@ -758,13 +778,13 @@ def make_panama_precip_chart(df: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def make_panama_precip_departure_chart(df: pd.DataFrame) -> go.Figure:
+def make_panama_precip_departure_chart(df: pd.DataFrame, label: str = "Canal Watershed") -> go.Figure:
     """Running mm ahead of / behind normal — the number the lake actually integrates.
 
     A single wet day moves the daily chart and nothing else; this line is what
     translates into storage, so a sustained slope down is the drought signal.
     """
-    fig = _base_fig("Canal Watershed — Cumulative Departure from Normal", height=330)
+    fig = _base_fig(f"{label} — Cumulative Departure from Normal", height=330)
 
     d = df.dropna(subset=["precip_mm", "precip_clim_mm"]).sort_values("delivery_date")
     act = d[d["source"] == "actual"]
