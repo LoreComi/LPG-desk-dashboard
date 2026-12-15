@@ -48,12 +48,13 @@ CLIM_PERIOD = f"{HIST_START_YEAR}–{HIST_END_YEAR}"
 HDD_WINDOW = f"HDD from {HDD_SEASON_START[1]} {_MONTHS[HDD_SEASON_START[0] - 1]}"
 CDD_WINDOW = f"CDD from {CDD_SEASON_START[1]} {_MONTHS[CDD_SEASON_START[0] - 1]}"
 
-# China keeps the coal desk's split (North / Central / South) across the whole
-# dashboard; every other coal region is offered on the regional page.
-CHINA_DD_REGIONS = [r for r in REGION_MAP if r.startswith("China")]
-OTHER_DD_REGIONS = [r for r in REGION_MAP if not r.startswith("China")]
-DEFAULT_OTHER_DD_REGIONS = [r for r in ("Japan", "South Korea", "India", "Germany", "France")
-                            if r in OTHER_DD_REGIONS]
+# The Asia HDD page: Japan, South Korea and China (coal desk's North / Central /
+# South split), all on the coal desk's definitions and charts. Every other coal
+# region is offered on the regional page.
+ASIA_DD_REGIONS = [r for r in ("Japan", "South Korea", "China North", "China Central", "China South")
+                   if r in REGION_MAP]
+OTHER_DD_REGIONS = [r for r in REGION_MAP if r not in ASIA_DD_REGIONS]
+DEFAULT_OTHER_DD_REGIONS = [r for r in ("India", "Germany", "France") if r in OTHER_DD_REGIONS]
 
 
 def kpi_card(label, value, unit, delta=None, card_class=""):
@@ -376,13 +377,12 @@ def render_degree_day_forecast(regions: list, default: list, key: str):
 DD_VIEWS = ["Season so far", "Forecast"]
 
 
-def render_china_block(view: str = "Season so far"):
-    """China North / Central / South on the coal desk's definition and charts —
-    drawn as the China half of the Asia HDD page."""
+def render_asia_degree_days(view: str = "Season so far"):
+    """Japan, South Korea, China North / Central / South — one block, one presentation."""
     if view == "Forecast":
-        render_degree_day_forecast(CHINA_DD_REGIONS, CHINA_DD_REGIONS, key="china")
+        render_degree_day_forecast(ASIA_DD_REGIONS, ASIA_DD_REGIONS, key="asia")
     else:
-        render_degree_days(CHINA_DD_REGIONS, CHINA_DD_REGIONS, key="china")
+        render_degree_days(ASIA_DD_REGIONS, ASIA_DD_REGIONS, key="asia")
 
 
 def render_regional_degree_days(view: str = "Season so far"):

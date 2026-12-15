@@ -27,10 +27,10 @@ for Gatun Lake or hurricanes. This version:
     average despite ASIA_POPULATION existing in _config.py)
   - adds the Asia forecast leg and Asia climatology normal (previously only
     actuals existed, so the "14-day forecast" bar chart always read zero)
-  - computes India's climatology as a true day-of-year normal (2000-2024),
+  - computes India's climatology as a true day-of-year normal (2000-2025),
     not a trailing 30-day rolling average, and populates the forecast leg
     that was previously hardcoded NULL
-  - filters hdd_season/asia_hdd_season to actual in-season days (Oct1-Mar31);
+  - filters hdd_season/asia_hdd_season to actual in-season days (Oct1-Apr15);
     previously the actuals/forecast legs pulled every day since last Oct 1
     with no day-of-year filter, so the "season" cumulative kept accumulating
     near-zero HDD through spring/summer instead of stopping at season end
@@ -183,7 +183,7 @@ actuals AS (
   SELECT 'Actual (ERA5)' AS model_label, padd_region, dt AS delivery_date,
     GREATEST(0, 18.0 - AVG(temperature)) AS daily_hdd
   FROM padd_assign
-  WHERE padd_region IS NOT NULL AND (DAYOFYEAR(dt) >= 274 OR DAYOFYEAR(dt) <= 90)
+  WHERE padd_region IS NOT NULL AND (DAYOFYEAR(dt) >= 274 OR DAYOFYEAR(dt) <= 105)
   GROUP BY padd_region, dt
 ),
 last_era5 AS (
@@ -199,7 +199,7 @@ gap_raw AS (
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_ens_p1d' AND model = 'ecmwf-ens'
     AND DATE(delivery_start) > (SELECT dt FROM last_era5)
     AND DATE(delivery_start) < CURRENT_DATE()
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND latitude BETWEEN 24 AND 50 AND longitude BETWEEN -125 AND -65
 ),
 gap_fill AS (
@@ -219,7 +219,7 @@ forecasts AS (
   SELECT 'EC-ens (14d)' AS model_label, padd_region, dt AS delivery_date,
     GREATEST(0, 18.0 - AVG(temperature)) AS daily_hdd
   FROM fcst_assign
-  WHERE padd_region IS NOT NULL AND (DAYOFYEAR(dt) >= 274 OR DAYOFYEAR(dt) <= 90)
+  WHERE padd_region IS NOT NULL AND (DAYOFYEAR(dt) >= 274 OR DAYOFYEAR(dt) <= 105)
   GROUP BY padd_region, dt
 ),
 combined AS (SELECT * FROM actuals UNION ALL SELECT * FROM gap_fill UNION ALL SELECT * FROM forecasts)
@@ -236,8 +236,8 @@ WITH padd_daily AS (
     {PADD_CASE} AS padd_region, value AS temperature
   FROM dna_prod_silver.meteomatics.temperature
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
-    AND YEAR(delivery_start) BETWEEN 2000 AND 2024
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND YEAR(delivery_start) BETWEEN 2000 AND 2025
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND latitude BETWEEN 24 AND 50 AND longitude BETWEEN -125 AND -65
 ),
 daily_agg AS (
@@ -260,7 +260,7 @@ WITH padd_daily AS (
   FROM dna_prod_silver.meteomatics.temperature
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
     AND YEAR(delivery_start) BETWEEN 2000 AND YEAR(CURRENT_DATE())
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND latitude BETWEEN 24 AND 50 AND longitude BETWEEN -125 AND -65
 ),
 daily_agg AS (
@@ -337,7 +337,7 @@ city_actuals AS (
   FROM dna_prod_silver.meteomatics.temperature
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
     AND delivery_start >= CASE WHEN MONTH(CURRENT_DATE()) >= 10 THEN DATE_FORMAT(CURRENT_DATE(), 'yyyy-10-01') ELSE DATE_FORMAT(DATEADD(YEAR, -1, CURRENT_DATE()), 'yyyy-10-01') END
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND ({ASIA_COORD_FILTER})
   GROUP BY {ASIA_CITY_CASE}, DATE(delivery_start)
 ),
@@ -354,7 +354,7 @@ city_gap_raw AS (
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_ens_p1d' AND model = 'ecmwf-ens'
     AND DATE(delivery_start) > (SELECT dt FROM last_era5_asia)
     AND DATE(delivery_start) < CURRENT_DATE()
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND ({ASIA_COORD_FILTER})
 ),
 city_gap AS (
@@ -365,7 +365,7 @@ city_forecast AS (
   FROM dna_prod_silver.meteomatics.temperature_forecast
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_ens_p1d' AND model = 'ecmwf-ens'
     AND created_at = (SELECT MAX(created_at) FROM dna_prod_silver.meteomatics.temperature_forecast WHERE model = 'ecmwf-ens' AND curve_name = 't_mean_2m_24h_c_ecmwf_ens_p1d' AND ({ASIA_COORD_FILTER}))
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND ({ASIA_COORD_FILTER})
   GROUP BY {ASIA_CITY_CASE}, DATE(delivery_start)
 ),
@@ -405,7 +405,7 @@ city_daily AS (
     DATE(delivery_start) AS dt, AVG(value) AS temperature
   FROM dna_prod_silver.meteomatics.temperature
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
-    AND YEAR(delivery_start) BETWEEN 2000 AND 2024
+    AND YEAR(delivery_start) BETWEEN 2000 AND 2025
     AND ({ASIA_COORD_FILTER})
   GROUP BY {ASIA_CITY_CASE}, DAYOFYEAR(delivery_start), DATE(delivery_start)
 ),
@@ -439,7 +439,7 @@ city_daily AS (
   FROM dna_prod_silver.meteomatics.temperature
   WHERE curve_name = 't_mean_2m_24h_c_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
     AND YEAR(delivery_start) BETWEEN 2000 AND YEAR(CURRENT_DATE())
-    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 90)
+    AND (DAYOFYEAR(delivery_start) >= 274 OR DAYOFYEAR(delivery_start) <= 105)
     AND ({ASIA_COORD_FILTER})
   GROUP BY {ASIA_CITY_CASE}, DATE(delivery_start), DAYOFYEAR(delivery_start)
 ),
@@ -544,7 +544,7 @@ clim_daily AS (
   SELECT {INDIA_CASE} AS subregion, DAYOFYEAR(delivery_start) AS doy, DATE(delivery_start) AS dt, AVG(value) AS precip_mm
   FROM dna_prod_silver.meteomatics.precipitation
   WHERE curve_name = 'precip_24h_mm_mix_p1d' AND model = 'mix'
-    AND YEAR(delivery_start) BETWEEN 2000 AND 2024
+    AND YEAR(delivery_start) BETWEEN 2000 AND 2025
     AND latitude BETWEEN 8 AND 35 AND longitude BETWEEN 68 AND 90
   GROUP BY {INDIA_CASE}, DAYOFYEAR(delivery_start), DATE(delivery_start)
   HAVING subregion IS NOT NULL
@@ -581,14 +581,21 @@ PANAMA_BOX = "latitude BETWEEN 8.5 AND 10.0 AND longitude BETWEEN -80.5 AND -79.
 
 # 540 days of actuals: enough for a cumulative-departure line that spans more
 # than a full wet/dry cycle, which is the timescale the lake integrates over.
-spark.sql(f"""
-CREATE OR REPLACE TABLE dna_snbx_weather.lpg_desk.panama_precip_anomaly AS
+def build_watershed_precip_table(table, box):
+    """Area-average daily precipitation for a lat/lon box vs its day-of-year normal.
+
+    One shape for every watershed the app's Hydro / Panama pages chart:
+    delivery_date, source ('actual'/'forecast'), precip_mm, precip_clim_mm,
+    precip_clim_std_mm, deviation_pct.
+    """
+    spark.sql(f"""
+CREATE OR REPLACE TABLE dna_snbx_weather.lpg_desk.{table} AS
 WITH actuals AS (
   SELECT DATE(delivery_start) AS delivery_date, 'actual' AS source, AVG(value) AS precip_mm
   FROM dna_prod_silver.meteomatics.precipitation
   WHERE curve_name = 'precip_24h_mm_ecmwf_era5_p1d' AND model = 'ecmwf-era5'
     AND delivery_start >= CURRENT_DATE() - INTERVAL 540 DAYS
-    AND {PANAMA_BOX}
+    AND {box}
   GROUP BY DATE(delivery_start)
 ),
 forecasts AS (
@@ -599,7 +606,7 @@ forecasts AS (
     AND created_at = (SELECT MAX(created_at) FROM dna_prod_silver.meteomatics.precipitation_forecast
                       WHERE model = 'ecmwf-ens' AND curve_name = 'precip_24h_mm_ecmwf_ens_p1d')
     AND delivery_start >= CURRENT_DATE()
-    AND {PANAMA_BOX}
+    AND {box}
   GROUP BY DATE(delivery_start)
 ),
 -- Area-average first, per calendar day, so the spread below is year-to-year
@@ -608,8 +615,8 @@ clim_daily AS (
   SELECT DAYOFYEAR(delivery_start) AS doy, DATE(delivery_start) AS dt, AVG(value) AS precip_mm
   FROM dna_prod_silver.meteomatics.precipitation
   WHERE curve_name = 'precip_24h_mm_mix_p1d' AND model = 'mix'
-    AND YEAR(delivery_start) BETWEEN 2000 AND 2024
-    AND {PANAMA_BOX}
+    AND YEAR(delivery_start) BETWEEN 2000 AND 2025
+    AND {box}
   GROUP BY DAYOFYEAR(delivery_start), DATE(delivery_start)
 ),
 clim AS (
@@ -629,7 +636,19 @@ FROM combined c
 LEFT JOIN clim k ON DAYOFYEAR(c.delivery_date) = k.doy
 ORDER BY c.delivery_date
 """)
-print(f"panama_precip_anomaly: {spark.sql('SELECT COUNT(*) FROM dna_snbx_weather.lpg_desk.panama_precip_anomaly').first()[0]} rows")
+    cnt = spark.sql(f"SELECT COUNT(*) FROM dna_snbx_weather.lpg_desk.{table}").first()[0]
+    print(f"{table}: {cnt} rows")
+
+
+build_watershed_precip_table("panama_precip_anomaly", PANAMA_BOX)
+
+# Kalimantan (Indonesian Borneo) — rainfall over the island's interior river
+# basins (Kayan, Mahakam, Barito, Kapuas): the inflow to its hydro schemes and
+# the driver of the river levels coal barging depends on. Box is the interior
+# of the island on the 0.5-degree grid, trimmed to keep open sea out of the
+# area-average. Keep in sync with KALIMANTAN_CATCHMENT in weather-lpg-desk-app/_config.py.
+KALIMANTAN_BOX = "latitude BETWEEN -3.5 AND 3.5 AND longitude BETWEEN 110.0 AND 117.5"
+build_watershed_precip_table("kalimantan_precip_anomaly", KALIMANTAN_BOX)
 
 # COMMAND ----------
 
@@ -713,7 +732,7 @@ print(f"{'='*60}")
 
 tables = ["hdd_season", "hdd_normal", "hdd_run_comparison", "hdd_season_history",
           "asia_hdd_season", "asia_hdd_normal", "asia_hdd_season_history", "asia_hdd_run_comparison",
-          "india_precip_anomaly", "panama_precip_anomaly",
+          "india_precip_anomaly", "panama_precip_anomaly", "kalimantan_precip_anomaly",
           "padd3_coastal_temps", "nafrica_wind"]
 for t in tables:
     cnt = spark.sql(f"SELECT COUNT(*) FROM dna_snbx_weather.lpg_desk.{t}").first()[0]

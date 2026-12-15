@@ -3,7 +3,7 @@
 One app for the LPG and coal desks. The sidebar is organised by weather theme,
 not by desk; desk-specific definitions are kept where they matter (see below).
 
-  Demand     US HDD by PADD · Asia HDD (Japan / Korea + China) · Regional
+  Demand     US HDD by PADD · Asia HDD (Japan, Korea, China) · Regional
              degree days · US Demand Δ (beta, env-gated)
   Hydro      Three Gorges · India · Kalimantan
   Logistics  Panama Canal · Rhine (Kaub) · PADD 3 coastal temps · N. Africa wind
@@ -29,7 +29,7 @@ from _config import (
     ASIA_REGION_MAP, DEFAULT_ASIA_REGIONS,
     INDIA_SUBREGIONS,
     PADD3_COASTAL_CITIES, DEFAULT_PADD3_CITIES,
-    ASIA_HDD_PAGE_REGIONS, SEASON_LABEL, KALIMANTAN_CATCHMENT,
+    SEASON_LABEL, KALIMANTAN_CATCHMENT,
     FREEZE_THRESHOLD_C,
     NAFRICA_WIND_CORRIDOR, DEFAULT_NAFRICA_PORTS, WIND_GALE_MS,
     HDD_BASE_TEMP, GAS_DEMAND_WEIGHTS, US_WEIGHTED_LABEL, gas_weight_season,
@@ -318,72 +318,14 @@ def render_us_hdd(view: str = "Forecast"):
 # TAB 2: ASIA HDD
 # ══════════════════════════════════════════════════════════════════════════════
 def render_asia_hdd(view: str = "Forecast"):
-    """Asia HDD page: Japan / South Korea (LPG definition and charts), then China
-    North / Central / South (coal-desk definition and charts) — same view switch."""
+    """Asia HDD page: Japan, South Korea and China North / Central / South, all on
+    the coal desk's region definitions, population weights and charts (coal/views.py).
+
+    The LPG-defined Asia HDD tables (asia_hdd_* in lpg_desk) are no longer drawn
+    here; they are still built by the refresh job and still feed the LPG AI brief.
+    """
     st.markdown(f"#### ASIA HEATING DEGREE DAYS — {view.upper()}")
-    st.markdown("##### Japan & South Korea")
-    _render_asia_hdd_lpg(view)
-    st.divider()
-    st.markdown("##### China — North / Central / South")
-    coal_views.render_china_block(view)
-
-
-def _render_asia_hdd_lpg(view: str = "Forecast"):
-    """Japan / South Korea block. view: 'Forecast' (14-day vs 10-yr avg + run
-    comparison) or 'Season so far' (cumulative-to-date vs normal + season charts)."""
-    st.caption(f"Population-weighted HDD, season {SEASON_LABEL}. Source: ERA5 + EC-ens forecast.")
-
-    prefetch(load_asia_hdd_season, load_asia_hdd_normal, load_asia_hdd_season_history,
-             load_asia_hdd_run_comparison)   # four independent statements, fetched together
-    try:
-        season_df = load_asia_hdd_season()
-        normal_df = load_asia_hdd_normal()
-        history_df = load_asia_hdd_season_history()
-        run_df = load_asia_hdd_run_comparison()
-    except Exception as e:
-        st.error(f"Failed to load Asia HDD data: {e}")
-        return
-
-    selected = st.multiselect(
-        "Regions", ASIA_HDD_PAGE_REGIONS, DEFAULT_ASIA_REGIONS,
-        key="asia_regions", label_visibility="collapsed",
-    )
-    if not selected:
-        st.info("Select at least one region.")
-        return
-
-    region_kpis = {region: compute_season_kpis(season_df, normal_df, history_df, "region", region)
-                   for region in selected}
-    _off_season_banner(next((k["as_of"] for k in region_kpis.values() if k), None))
-
-    kpi_cols = st.columns(len(selected))
-    for i, region in enumerate(selected):
-        with kpi_cols[i % len(kpi_cols)]:
-            if view == "Forecast":
-                fhdd, ahdd = _forecast_vs_10yr(season_df, history_df, "region", region)
-                st.markdown(forecast_kpi_card(region, fhdd, ahdd), unsafe_allow_html=True)
-            else:
-                st.markdown(hdd_kpi_card(region, region_kpis[region]), unsafe_allow_html=True)
-
-    st.divider()
-
-    if view == "Forecast":
-        if run_df.empty:
-            st.info("No model-run data available.")
-            return
-        st.markdown("##### Run Comparison (latest 3 model runs)")
-        cols = st.columns(min(len(selected), 3))
-        for i, region in enumerate(selected):
-            with cols[i % len(cols)]:
-                st.plotly_chart(make_asia_hdd_comparison_chart(run_df, region), use_container_width=True)
-    else:
-        st.markdown("##### Cumulative Season HDD")
-        cols = st.columns(min(len(selected), 3))
-        for i, region in enumerate(selected):
-            with cols[i % len(cols)]:
-                st.plotly_chart(make_asia_hdd_region_chart(season_df, region, normal_df, history_df),
-                                use_container_width=True)
-
+    coal_views.render_asia_degree_days(view)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1402,7 +1344,7 @@ if ENABLE_LDZ_MODEL:
 # Pages with more than one view get a horizontal switch at the top of the page.
 PAGE_VIEWS = {
     "US HDD": ["Forecast", "Season so far"],
-    "Asia HDD": ["Forecast", "Season so far"],
+    "Asia HDD": coal_views.DD_VIEWS,
     "Regional Degree Days": coal_views.DD_VIEWS,
     "Tropical Cyclones": HURRICANE_VIEWS,
 }

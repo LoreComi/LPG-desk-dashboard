@@ -231,12 +231,10 @@ ASIA_REGION_MAP: dict[str, list[str]] = {
 }
 
 ASIA_COLORS: dict[str, str] = dict(zip(ASIA_REGION_MAP.keys(), CATEGORICAL))
-# On the Asia HDD page China is drawn by the coal-desk block (China North /
-# Central / South, coal/config.py, coal charts), so the LPG block of that page
-# only offers the non-China regions. The LPG China rows are still built by the
-# refresh job and still feed the LPG AI brief.
-ASIA_HDD_PAGE_REGIONS = [r for r in ASIA_REGION_MAP if not r.startswith('China')]
-DEFAULT_ASIA_REGIONS = list(ASIA_HDD_PAGE_REGIONS)
+# The Asia HDD page is drawn from the coal-desk regions (coal/views.py), not from
+# these. The LPG definitions below still drive the refresh job's asia_hdd_*
+# tables, which feed the LPG AI brief.
+DEFAULT_ASIA_REGIONS = list(ASIA_REGION_MAP.keys())
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 3: INDIA PRECIPITATION ANOMALY
