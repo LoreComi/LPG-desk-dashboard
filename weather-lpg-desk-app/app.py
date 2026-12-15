@@ -15,8 +15,8 @@ sections live in the coal/ package and keep the coal desk's region definitions
 and chart style — China in particular uses the coal split (North/Central/South)
 everywhere.
 
-A separate "Generate AI Brief" button (not a section) sits below the nav, with
-a desk picker: the LPG and coal briefs use different agents and prompts.
+The app opens on an Overview page (one headline tile per topic). The two AI
+briefs are pages of their own: LPG and coal use different agents and prompts.
 """
 from __future__ import annotations
 
@@ -304,7 +304,7 @@ def render_us_hdd(view: str = "Forecast"):
                                     use_container_width=True)
     else:
         st.markdown("##### Cumulative Season HDD")
-        cols = st.columns(min(len(names), 3))
+        cols = st.columns(min(len(names), 2))
         for i, name in enumerate(names):
             with cols[i % len(cols)]:
                 if name == US_WEIGHTED_LABEL:
@@ -1310,136 +1310,239 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-# ─── Navigation: theme -> page -> (optional) in-page view ──────────────────────
-# Organised by weather theme, not by desk. Each renderer takes no argument, or
-# the selected view when the page is listed in PAGE_VIEWS.
-THEMES: dict[str, dict] = {
-    "Demand": {
-        "US HDD": render_us_hdd,
-        "Asia HDD": render_asia_hdd,
-        "Regional Degree Days": coal_views.render_regional_degree_days,
-    },
-    "Hydro": {
-        "Three Gorges": render_three_gorges,
-        "India": render_india_precip,
-        "Kalimantan": render_kalimantan,
-    },
-    "Logistics": {
-        "Panama Canal": render_gatun_lake,
-        "Rhine — Kaub": coal_views.render_kaub_levels,
-        "PADD 3 Coastal": render_padd3_coastal,
-        "N. Africa Wind": render_nafrica_wind,
-    },
-    "Hazards": {
-        "Tropical Cyclones": render_hurricanes,
-    },
-    "Maps": {
-        "Anomaly Maps": coal_views.render_anomaly_maps,
-    },
-}
+# ══════════════════════════════════════════════════════════════════════════════
+# OVERVIEW — one headline per topic, with its status in words
+# ══════════════════════════════════════════════════════════════════════════════
+_TILE_CLASS = {"good": "kpi-card-good", "warning": "kpi-card-warning", "critical": "kpi-card-critical",
+               "warm": "kpi-card-warm", "cool": "kpi-card-cool"}
 
-if ENABLE_LDZ_MODEL:
-    THEMES["Demand"]["US Demand Δ (beta)"] = render_ldz_change
 
+def _tile(label: str, value: str = "N/A", note: str = "unavailable", level: str = "neutral") -> str:
+    """Headline tile. The state is always written in `note` — colour only reinforces it."""
+    cls = _TILE_CLASS.get(level, "kpi-card-neutral")
+    return (f'<div class="kpi-card {cls}"><div class="kpi-label">{label}</div>'
+            f'<div class="kpi-value">{value}</div>'
+            f'<div class="kpi-delta kpi-delta-flat">{note}</div></div>')
+
+
+def _tile_row(title: str, tiles: list, links: list) -> None:
+    """One theme: heading, its tiles, and links straight to the pages behind them."""
+    st.markdown(f"##### {title}")
+    cols = st.columns(len(tiles))
+    for col, (label, build) in zip(cols, tiles):
+        with col:
+            try:
+                html = build(label)
+            except Exception:
+                html = None
+            st.markdown(html or _tile(label), unsafe_allow_html=True)
+    link_cols = st.columns(max(len(links), 4))
+    for col, page_key in zip(link_cols, links):
+        with col:
+            st.page_link(NAV_PAGES[page_key], label=f"Open {NAV_PAGES[page_key].title}")
+
+
+def _tile_us_hdd(label):
+    us = build_weighted_us_frames(load_hdd_season(), load_hdd_normal_daily(),
+                                  load_hdd_season_history(), load_hdd_run_comparison())
+    fcst, avg = _forecast_vs_10yr(us["season"], us["history"], "padd_region", US_WEIGHTED_LABEL)
+    if fcst is None:
+        return None
+    if not avg:
+        return _tile(label, f"{fcst:.0f} HDD", "next 14 days")
+    pct = 100.0 * (fcst - avg) / avg
+    word, level = ("near the 10-yr average", "neutral") if abs(pct) < 5 else \
+        (("colder than the 10-yr average", "cool") if pct > 0 else ("warmer than the 10-yr average", "warm"))
+    return _tile(label, f"{fcst:.0f} HDD", f"next 14 days · {pct:+.0f}% · {word}", level)
+
+
+def _tile_asia(region):
+    def build(label):
+        a = coal_views.season_anomaly(region)
+        if a is None:
+            return None
+        colder = (a["anomaly"] > 0) == (a["mode"] == "HDD")
+        pct = 100.0 * a["anomaly"] / a["normal"] if a["normal"] else 0.0
+        word, level = ("near normal", "neutral") if abs(pct) < 3 else \
+            (("colder than normal", "cool") if colder else ("warmer than normal", "warm"))
+        return _tile(label, f"{a['total']:,.0f} {a['mode']}", f"season to date · {pct:+.0f}% · {word}", level)
+    return build
+
+
+def _tile_rain(load_fn):
+    def build(label):
+        fc = summarize_panama_precip(load_fn()).get("forecast")
+        if not fc or fc.get("departure_pct") is None:
+            return None
+        pct = fc["departure_pct"]
+        word, level = ("near normal", "neutral") if abs(pct) < PANAMA_PRECIP_NEAR_NORMAL_PCT else \
+            (("wetter than normal", "cool") if pct > 0 else ("drier than normal", "warning"))
+        return _tile(label, f"{fc['actual_mm']:.0f} mm", f"next {fc['days']} days · {pct:+.0f}% · {word}", level)
+    return build
+
+
+def _tile_india(label):
+    df = load_india_precip_anomaly()
+    fc = df[df["precip_forecast_mm"].notna() & df["precip_clim_mm"].notna()]
+    if fc.empty or fc["precip_clim_mm"].sum() <= 0:
+        return None
+    days = fc["delivery_date"].nunique()
+    n_sub = max(fc["subregion"].nunique(), 1)
+    pct = 100.0 * (fc["precip_forecast_mm"].sum() - fc["precip_clim_mm"].sum()) / fc["precip_clim_mm"].sum()
+    word, level = ("near normal", "neutral") if abs(pct) < PANAMA_PRECIP_NEAR_NORMAL_PCT else \
+        (("wetter than normal", "cool") if pct > 0 else ("drier than normal", "warning"))
+    return _tile(label, f"{fc['precip_forecast_mm'].sum() / n_sub:.0f} mm",
+                 f"next {days} days, sub-region mean · {pct:+.0f}% · {word}", level)
+
+
+def _tile_gatun(label):
+    hist_df, _ = load_gatun_lake_levels()
+    if hist_df.empty:
+        return None
+    level_ft = float(hist_df.sort_values("date")["level_ft"].iloc[-1])
+    status, card_class = _gatun_status(level_ft)
+    level = {"kpi-card-good": "good", "kpi-card-warning": "warning"}.get(card_class, "critical")
+    return _tile(label, f"{level_ft:.1f} ft", status, level)
+
+
+def _tile_kaub(label):
+    _, cm = coal_views._fetch_kaub_level_cached()
+    if cm is None:
+        return None
+    status, level = ("Normal navigation", "good") if cm >= 200 else \
+        ("Constrained loading", "warning") if cm >= 130 else \
+        ("Restricted", "critical") if cm >= 78 else ("Critical low water", "critical")
+    return _tile(label, f"{cm:.0f} cm", status, level)
+
+
+def _tile_padd3(label):
+    df = load_padd3_coastal_temps()
+    fc = df[df["source"] == "forecast"]
+    if fc.empty:
+        return None
+    cold = fc[fc["temperature_c"] <= FREEZE_THRESHOLD_C]["city"].unique()
+    if len(cold):
+        return _tile(label, f"{len(cold)} terminal(s)", "freeze forecast: " + ", ".join(cold), "critical")
+    return _tile(label, f"{fc['temperature_c'].min():.0f}°C", "coldest forecast day · no freeze", "good")
+
+
+def _tile_nafrica(label):
+    df = load_nafrica_wind()
+    fc = df[df["source"] == "forecast"]
+    if fc.empty:
+        return None
+    gale = fc[fc["pct_above_gale"] >= 10.0]["city"].unique()
+    if len(gale):
+        return _tile(label, f"{len(gale)} port(s)", "gale risk: " + ", ".join(gale), "critical")
+    return _tile(label, "No gale risk", f"under 10% of members ≥{WIND_GALE_MS:.0f} m/s", "good")
+
+
+def _tile_storms(label):
+    storms, _ = coal_views.load_hurricane_data()
+    if not storms:
+        return _tile(label, "None active", "no tropical cyclones reported", "good")
+    top = max(storms, key=lambda s: s["wind_kt"])
+    level = "critical" if top["wind_kt"] >= 64 else "warning"
+    return _tile(label, f"{len(storms)} active", f"strongest: {top['name']} · {top['category']} · {top['wind_kt']} kt",
+                 level)
+
+
+def render_overview():
+    st.markdown("#### OVERVIEW")
+    st.caption("One headline per topic. Colour repeats the status written on each tile; "
+               "open a page for the detail.")
+
+    # Everything from the warehouse is fetched together, then the live external
+    # feeds (canal, Rhine, storm centres) — those can be slow, so they come last.
+    with st.spinner("Loading headlines…"):
+        prefetch(
+            load_hdd_season, load_hdd_normal_daily, load_hdd_season_history, load_hdd_run_comparison,
+            lambda: [coal_views.season_anomaly(r) for r in ("Japan", "South Korea", "China North")],
+            coal_views.load_three_gorges_precip_frame, load_india_precip_anomaly,
+            lambda: load_watershed_precip_anomaly("kalimantan_precip_anomaly"),
+            load_padd3_coastal_temps, load_nafrica_wind,
+        )
+    _tile_row("Demand", [
+        ("US L48 (gas-weighted)", _tile_us_hdd),
+        ("Japan", _tile_asia("Japan")),
+        ("South Korea", _tile_asia("South Korea")),
+        ("China North", _tile_asia("China North")),
+    ], ["us-hdd", "asia-hdd", "regional-degree-days"])
+    _tile_row("Hydro — rainfall into the reservoirs", [
+        ("Three Gorges", _tile_rain(coal_views.load_three_gorges_precip_frame)),
+        ("India", _tile_india),
+        ("Kalimantan", _tile_rain(lambda: load_watershed_precip_anomaly("kalimantan_precip_anomaly"))),
+    ], ["three-gorges", "india", "kalimantan"])
+    with st.spinner("Loading live feeds…"):
+        prefetch(load_gatun_lake_levels, coal_views._fetch_kaub_level_cached, coal_views.load_hurricane_data)
+    _tile_row("Logistics", [
+        ("Panama Canal — Gatun Lake", _tile_gatun),
+        ("Rhine — Kaub", _tile_kaub),
+        ("PADD 3 terminals", _tile_padd3),
+        ("N. Africa ports", _tile_nafrica),
+    ], ["panama-canal", "rhine-kaub", "padd3-coastal", "nafrica-wind"])
+    _tile_row("Hazards", [("Tropical cyclones", _tile_storms)], ["tropical-cyclones", "anomaly-maps"])
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# NAVIGATION — grouped by weather theme, not by desk
+# ══════════════════════════════════════════════════════════════════════════════
 # Pages with more than one view get a horizontal switch at the top of the page.
 PAGE_VIEWS = {
-    "US HDD": ["Forecast", "Season so far"],
-    "Asia HDD": coal_views.DD_VIEWS,
-    "Regional Degree Days": coal_views.DD_VIEWS,
-    "Tropical Cyclones": HURRICANE_VIEWS,
+    "us-hdd": ["Forecast", "Season so far"],
+    "asia-hdd": coal_views.DD_VIEWS,
+    "regional-degree-days": coal_views.DD_VIEWS,
+    "tropical-cyclones": HURRICANE_VIEWS,
 }
 
-# Themes that open a sub-menu of pages under their sidebar entry when selected;
-# a single-page theme goes straight to its page.
-SUBPAGES = {theme: list(pages) for theme, pages in THEMES.items() if len(pages) > 1}
-_DEFAULT_THEME = next(iter(THEMES))
 
-# One radio holds both levels: the active theme's pages are spliced in right
-# under it. Its key carries a generation counter, because radio state is stored
-# by option *index* — a changed option list (or a click that needs normalising,
-# see below) must start a fresh widget rather than reuse stale state.
-nav_parent = st.session_state.get("nav_parent", _DEFAULT_THEME)
-if nav_parent not in THEMES:
-    nav_parent = _DEFAULT_THEME
-nav_sub = st.session_state.get("nav_sub", SUBPAGES.get(nav_parent, [None])[0])
-nav_gen = st.session_state.get("nav_gen", 0)
-nav_options = []
-for _theme in THEMES:
-    nav_options.append((_theme, None))
-    if _theme == nav_parent:
-        nav_options += [(_theme, _s) for _s in SUBPAGES.get(_theme, [])]
-_current = (nav_parent, nav_sub) if nav_parent in SUBPAGES else (nav_parent, None)
-if _current not in nav_options:
-    _current = (nav_parent, SUBPAGES[nav_parent][0]) if nav_parent in SUBPAGES else nav_options[0]
-    nav_sub = _current[1]
-
-def _subnav_css(options: list, current: tuple) -> str:
-    """Style the spliced-in sub-items as an indented, dot-less sub-list under
-    their section, and keep that section's own row highlighted while one of
-    its sub-items is the active view. Targets rows by position in the radio."""
-    rows = '[data-testid="stSidebar"] [data-testid="stRadio"] [role="radiogroup"] > label'
-    css = []
-    for pos, (page, sub) in enumerate(options, start=1):
-        if sub is not None:
-            css.append(
-                f'{rows}:nth-of-type({pos}) {{ margin-left: 26px; width: calc(100% - 26px) !important; '
-                f'padding: 5px 12px !important; border-left: 2px solid var(--border-bright); '
-                f'border-radius: 0 var(--radius-md) var(--radius-md) 0; }}'
-                # hide the radio circle: whichever child isn't the text container
-                f'{rows}:nth-of-type({pos}) > div:not(:has([data-testid="stMarkdownContainer"])) {{ display: none; }}'
-                f'{rows}:nth-of-type({pos}) p {{ font-size: 0.84rem !important; }}'
-            )
-        elif page == current[0] and current[1] is not None:
-            css.append(f'{rows}:nth-of-type({pos}) p {{ color: var(--accent) !important; font-weight: 600 !important; }}')
-    return f"<style>{''.join(css)}</style>" if css else ""
+def _with_views(key: str, renderer):
+    def _page():
+        view = st.radio("View", PAGE_VIEWS[key], horizontal=True, key=f"view_{key}",
+                        label_visibility="collapsed")
+        renderer(view)
+    return _page
 
 
-with st.sidebar:
-    st.markdown("### Sections")
-    nav_choice = st.radio(
-        "Sections", nav_options, index=nav_options.index(_current),
-        format_func=lambda o: o[0] if o[1] is None else o[1],
-        label_visibility="collapsed", key=f"nav_{nav_gen}",
-    )
-    st.markdown(_subnav_css(nav_options, _current), unsafe_allow_html=True)
-    st.divider()
-    # A separate, distinct action (not a section to browse) — one click both
-    # switches to this view and runs the analysis, instead of navigate-then-Generate.
-    # A selectbox (not a radio) on purpose: the nav CSS above styles sidebar radios.
-    brief_desk = st.selectbox("AI brief for", ["LPG desk", "Coal desk"], key="brief_desk")
-    generate_clicked = st.button(
-        "Generate AI Brief", type="primary", use_container_width=True, key="ai_brief_sidebar_btn",
-    )
+# section -> [(url key, title, icon, renderer)]
+NAV = {
+    "": [("overview", "Overview", ":material/dashboard:", render_overview)],
+    "Demand": [
+        ("us-hdd", "US HDD", ":material/ac_unit:", render_us_hdd),
+        ("asia-hdd", "Asia HDD", ":material/public:", render_asia_hdd),
+        ("regional-degree-days", "Regional Degree Days", ":material/thermostat:",
+         coal_views.render_regional_degree_days),
+    ],
+    "Hydro": [
+        ("three-gorges", "Three Gorges", ":material/water:", render_three_gorges),
+        ("india", "India", ":material/rainy:", render_india_precip),
+        ("kalimantan", "Kalimantan", ":material/water_drop:", render_kalimantan),
+    ],
+    "Logistics": [
+        ("panama-canal", "Panama Canal", ":material/directions_boat:", render_gatun_lake),
+        ("rhine-kaub", "Rhine — Kaub", ":material/waves:", coal_views.render_kaub_levels),
+        ("padd3-coastal", "PADD 3 Coastal", ":material/severe_cold:", render_padd3_coastal),
+        ("nafrica-wind", "N. Africa Wind", ":material/air:", render_nafrica_wind),
+    ],
+    "Hazards & Maps": [
+        ("tropical-cyclones", "Tropical Cyclones", ":material/cyclone:", render_hurricanes),
+        ("anomaly-maps", "Anomaly Maps", ":material/map:", coal_views.render_anomaly_maps),
+    ],
+    "AI Briefs": [
+        ("lpg-brief", "LPG Brief", ":material/auto_awesome:", render_lpg_brief),
+        ("coal-brief", "Coal Brief", ":material/auto_awesome:",
+         lambda: coal_views.render_coal_brief(_get_az_credentials)),
+    ],
+}
+if ENABLE_LDZ_MODEL:
+    NAV["Demand"].append(("us-demand-beta", "US Demand Δ (beta)", ":material/query_stats:", render_ldz_change))
 
-new_parent, new_sub = nav_choice
-if new_parent != nav_parent or (new_sub is None and new_parent in SUBPAGES):
-    # Moved to another theme, or clicked the already-open theme's own row:
-    # land on its first page (or keep the current one) and redraw the menu.
-    st.session_state["nav_parent"] = new_parent
-    st.session_state["nav_sub"] = (nav_sub if new_parent == nav_parent
-                                   else SUBPAGES.get(new_parent, [None])[0])
-    st.session_state["nav_gen"] = nav_gen + 1
-    st.rerun()
-st.session_state["nav_parent"] = new_parent
-st.session_state["nav_sub"] = new_sub if new_parent in SUBPAGES else None
-selected_page = new_sub if new_parent in SUBPAGES else next(iter(THEMES[new_parent]))
+NAV_PAGES: dict = {}
+_sections: dict = {}
+for _section, _entries in NAV.items():
+    for _key, _title, _icon, _renderer in _entries:
+        _fn = _with_views(_key, _renderer) if _key in PAGE_VIEWS else _renderer
+        NAV_PAGES[_key] = st.Page(_fn, title=_title, icon=_icon, url_path=_key, default=(_key == "overview"))
+        _sections.setdefault(_section, []).append(NAV_PAGES[_key])
 
-if generate_clicked:
-    st.session_state["show_ai_brief"] = True
-elif st.session_state.get("_last_nav_page") != selected_page:
-    st.session_state["show_ai_brief"] = False
-st.session_state["_last_nav_page"] = selected_page
-
-if st.session_state.get("show_ai_brief"):
-    if brief_desk == "Coal desk":
-        coal_views.render_coal_brief(_get_az_credentials, auto_generate=generate_clicked)
-    else:
-        render_lpg_brief(auto_generate=generate_clicked)
-else:
-    render_page = THEMES[new_parent][selected_page]
-    if selected_page in PAGE_VIEWS:
-        view = st.radio("View", PAGE_VIEWS[selected_page], horizontal=True,
-                        key=f"view_{selected_page}", label_visibility="collapsed")
-        render_page(view)
-    else:
-        render_page()
+st.navigation(_sections).run()

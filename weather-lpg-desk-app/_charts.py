@@ -18,6 +18,7 @@ from _config import (
     WIND_CAUTION_MS, WIND_WARNING_MS, WIND_GALE_MS,
     FREEZE_THRESHOLD_C, FROST_THRESHOLD_C,
     HDD_HISTORY_COLORS, HDD_OVERLAY_YEARS, HDD_AVG_YEARS, hdd_season_label,
+    hdd_season_day_index, SEASON_END_DOY,
 )
 from _style import (
     PLOTLY_LAYOUT, GEO_LAYOUT, INK_PRIMARY, INK_SECONDARY, INK_MUTED, GRIDLINE,
@@ -117,54 +118,82 @@ def _add_hdd_5yr_avg_line(fig: go.Figure, history_df: pd.DataFrame, group_col: s
 # TAB 1: US HDD SEASON CHARTS
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _hdd_day_of_season(day_of_year) -> int:
+    """1-based day of the HDD season (1 = Oct 1)."""
+    return hdd_season_day_index(int(day_of_year)) + 1
+
+
+def _season_name(start_year: int) -> str:
+    """'2026/27' — the same winter label the degree-day pages use."""
+    return hdd_season_label(start_year).replace("-", "/")
+
+
 def make_hdd_season_chart(df: pd.DataFrame, padd: str, normal_df: pd.DataFrame = None,
                            history_df: pd.DataFrame = None) -> go.Figure:
-    """Cumulative HDD season chart for a single PADD — actual, forecast, normal, prior winters."""
-    fig = _base_fig(f"Cumulative HDD — {padd}")
-    padd_data = df[df["padd_region"] == padd] if "padd_region" in df.columns else df
-    color = PADD_COLORS.get(padd, INK_MUTED)
-    season_year = _season_start_year(padd_data["delivery_date"])
+    """Cumulative HDD season chart for one PADD (or the gas-weighted L48 series).
 
-    for model in padd_data["model_label"].unique():
-        mdf = padd_data[padd_data["model_label"] == model]
-        dash = "solid" if "Actual" in model else "dash"
-        fig.add_trace(go.Scatter(
-            x=mdf["delivery_date"], y=mdf["cumulative_hdd"],
-            name=model, mode="lines",
-            line=dict(color=color, dash=dash, width=2),
-        ))
+    Drawn with the dashboard's shared season chart: every prior winter as faint
+    context, the most similar winters picked out, normal, 5-year average, and
+    the current winter bold with its forecast.
+    """
+    from _season_chart import make_season_chart, rank_similar_seasons
 
-    # Bridge: connect last actual to first forecast with a thin dashed segment
-    actual_sub = padd_data[padd_data["model_label"].str.contains("Actual", na=False)]
-    fcst_sub = padd_data[~padd_data["model_label"].str.contains("Actual", na=False)]
-    if not actual_sub.empty and not fcst_sub.empty:
-        la = actual_sub.sort_values("delivery_date").iloc[-1]
-        ff = fcst_sub.sort_values("delivery_date").iloc[0]
-        fig.add_trace(go.Scatter(
-            x=[la["delivery_date"], ff["delivery_date"]],
-            y=[la["cumulative_hdd"], ff["cumulative_hdd"]],
-            mode="lines", line=dict(color=color, dash="dash", width=2),
-            showlegend=False, hoverinfo="skip",
-        ))
+    title = f"Cumulative HDD — {padd}"
+    data = df[df["padd_region"] == padd] if "padd_region" in df.columns else df
+    data = data.dropna(subset=["delivery_date", "cumulative_hdd"])
+    if data.empty:
+        return _base_fig(title)
 
-    _add_hdd_history_overlay(fig, history_df, "padd_region", padd, season_year)
-    _add_hdd_5yr_avg_line(fig, history_df, "padd_region", padd, season_year)
+    data = data.sort_values("delivery_date").copy()
+    data["day_of_season"] = data["delivery_date"].dt.dayofyear.map(_hdd_day_of_season)
+    data["value"] = data["cumulative_hdd"]
+    is_actual = data["model_label"].str.contains("Actual", na=False)
+    actual, forecast = data[is_actual], data[~is_actual]
+    season_year = _season_start_year(data["delivery_date"])
 
+    # Prior winters, oldest first: {label: day_of_season, value}
+    history: dict = {}
+    if history_df is not None and not history_df.empty:
+        hdf = history_df[history_df["padd_region"] == padd] if "padd_region" in history_df.columns else history_df
+        hdf = hdf.dropna(subset=["season_start_year", "day_of_year", "cumulative_hdd"])
+        for yr in sorted(hdf["season_start_year"].unique()):
+            ydf = hdf[hdf["season_start_year"] == yr].copy()
+            ydf["day_of_season"] = ydf["day_of_year"].map(_hdd_day_of_season)
+            ydf = ydf.groupby("day_of_season", as_index=False)["cumulative_hdd"].last()
+            history[_season_name(int(yr))] = ydf.rename(columns={"cumulative_hdd": "value"})
+
+    labels = list(history)
+    previous_label = labels[-1] if labels else ""
+    five_year = None
+    recent = labels[-HDD_AVG_YEARS:]
+    if len(recent) >= 2:
+        stacked = pd.concat([history[lb].set_index("day_of_season")["value"].rename(lb) for lb in recent], axis=1)
+        five_year = stacked.mean(axis=1).dropna().rename("mean").reset_index()
+
+    normal = None
     if normal_df is not None and not normal_df.empty:
         ndf = normal_df[normal_df["padd_region"] == padd] if "padd_region" in normal_df.columns else normal_df
+        ndf = ndf.dropna(subset=["day_of_year", "daily_hdd_normal"])
         if not ndf.empty:
             ndf = ndf.copy()
-            ndf["date"] = _doy_to_season_date(ndf["day_of_year"], season_year)
-            ndf = ndf.sort_values("date")   # season order (Oct1->Apr15), not raw day_of_year
-            ndf["cumulative_hdd_normal"] = ndf["daily_hdd_normal"].cumsum()
-            fig.add_trace(go.Scatter(
-                x=ndf["date"], y=ndf["cumulative_hdd_normal"],
-                name="Normal", mode="lines",
-                line=dict(color=INK_MUTED, dash="dot", width=1.5),
-            ))
+            ndf["day_of_season"] = ndf["day_of_year"].map(_hdd_day_of_season)
+            ndf = ndf.sort_values("day_of_season")   # season order (Oct1->Apr15), not raw day_of_year
+            ndf["mean"] = ndf["daily_hdd_normal"].cumsum()
+            normal = ndf[["day_of_season", "mean"]]
 
-    fig.update_yaxes(title_text="HDD (°C-days)")
-    return fig
+    return make_season_chart(
+        title=title,
+        unit_label="Cumulative HDD (°C·d)",
+        x_title="Days since 1 October",
+        season_days=_hdd_day_of_season(SEASON_END_DOY),
+        current_label=_season_name(season_year),
+        actual=actual, forecast=forecast,
+        history=history, similar=rank_similar_seasons(actual, history, n=3),
+        normal=normal, normal_label="Normal",
+        five_year_avg=five_year, five_year_label=f"{len(recent)}-yr avg",
+        previous=history.get(previous_label), previous_label=previous_label,
+        season_start=pd.Timestamp(year=season_year, month=10, day=1),
+    )
 
 
 _RUN_OPACITY = {1: 1.0, 2: 0.6, 3: 0.35}

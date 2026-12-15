@@ -8,7 +8,8 @@ import plotly.graph_objects as go
 import plotly.express as px
 
 from .style import PLOTLY_LAYOUT
-from .config import HIST_START_YEAR, HIST_END_YEAR, BASE_TEMP, region_mode, season_bounds, season_label
+from _season_chart import make_season_chart
+from .config import HIST_START_YEAR, HIST_END_YEAR, FIVE_YEAR_START, BASE_TEMP, region_mode, season_bounds, season_label
 
 # Colors for the 5 most-similar historical years — saturated for white background
 _SIMILAR_COLORS = ['#1d4ed8', '#7c3aed', '#ea580c', '#0369a1', '#16a34a']
@@ -37,135 +38,53 @@ def make_cumulative_cdd_chart(
     ensemble_spread: pd.DataFrame = None,
     five_year_avg: pd.DataFrame = None,
 ) -> go.Figure:
-    """Build the cumulative degree-day chart (CDD or HDD, per region_mode) for one region.
+    """Cumulative degree-day chart (CDD or HDD, per region_mode) for one coal region.
 
-    Mirrors the notebook style: faint grey background for all historical years,
-    5 most-similar years highlighted in color, current year in bold red.
+    Adapts the coal pipeline's frames to the dashboard's shared season chart
+    (_season_chart.make_season_chart), which carries this chart's design.
 
     Args:
         current_year: calendar year in which the current season started.
-        all_historical_cumulative: dict {year: cum_df} pre-computed for 2000-2024.
-        similar_years: list of (year, score) tuples from compute_similar_years(),
-                       sorted best-first.
-        five_year_avg: cumulative-CDD 5-year average (day_of_season, mean) drawn as
-                       a dashed green reference line alongside the long-run normal.
+        all_historical_cumulative: dict {year: cum_df} for every historical season.
+        similar_years: list of (year, score) from compute_similar_years(), best first.
+        five_year_avg: cumulative 5-year average (day_of_season, mean).
     """
-    fig = go.Figure()
-    prev_year = current_year - 1
     mode = region_mode(region).upper()
     start, end = season_bounds(region, current_year)
-    cur_label = season_label(region, current_year)
-    similar_year_set = {y for y, _ in (similar_years or [])}
 
-    # ── All historical years as faint grey background lines ──────────────────
-    if all_historical_cumulative:
-        for year, cum_df in sorted(all_historical_cumulative.items()):
-            if year == current_year or year in similar_year_set or cum_df.empty:
-                continue
-            fig.add_trace(go.Scatter(
-                x=cum_df['day_of_season'], y=cum_df['cumulative_cdd'],
-                mode='lines',
-                line=dict(color='rgba(107,114,128,0.18)', width=1),
-                showlegend=False, hoverinfo='skip',
-            ))
+    def _values(df):
+        return df.rename(columns={'cumulative_cdd': 'value'}) if df is not None else None
 
-    # ── 5 most-similar historical years ──────────────────────────────────────
-    if similar_years and all_historical_cumulative:
-        for rank, (year, score) in enumerate(similar_years):
-            cum_df = all_historical_cumulative.get(year)
-            if cum_df is None or cum_df.empty:
-                continue
-            color = _SIMILAR_COLORS[rank % len(_SIMILAR_COLORS)]
-            fig.add_trace(go.Scatter(
-                x=cum_df['day_of_season'], y=cum_df['cumulative_cdd'],
-                mode='lines',
-                line=dict(color=color, width=1.8, dash='dot'),
-                name=f'{season_label(region, year)}  (#{rank + 1} similar)',
-                opacity=0.85,
-            ))
+    history = {
+        season_label(region, year): _values(cum_df)
+        for year, cum_df in sorted((all_historical_cumulative or {}).items())
+        if year != current_year and not cum_df.empty
+    }
+    similar = [(season_label(region, year), score) for year, score in (similar_years or [])]
 
-    # ── Normal band (mean ± 1σ) ───────────────────────────────────────────────
-    if not normal.empty:
-        fig.add_trace(go.Scatter(
-            x=normal['day_of_season'], y=normal['upper'],
-            mode='lines', line=dict(width=0), showlegend=False,
-        ))
-        fig.add_trace(go.Scatter(
-            x=normal['day_of_season'], y=normal['lower'],
-            mode='lines', line=dict(width=0),
-            fill='tonexty', fillcolor='rgba(107,114,128,0.12)',
-            name=f'Normal ±1σ  ({HIST_START_YEAR}–{HIST_END_YEAR})',
-        ))
-        fig.add_trace(go.Scatter(
-            x=normal['day_of_season'], y=normal['mean'],
-            mode='lines', line=dict(color='#9ca3af', dash='dash', width=1.5),
-            name='Normal mean',
-        ))
+    current = _values(cum_current)
+    today = pd.Timestamp.today().normalize()
+    actual = current[current['date'] <= today] if not current.empty else current
+    forecast = current[current['date'] > today] if not current.empty else current
 
-    # ── Trailing 5-year average ───────────────────────────────────────────────
-    if five_year_avg is not None and not five_year_avg.empty:
-        fig.add_trace(go.Scatter(
-            x=five_year_avg['day_of_season'], y=five_year_avg['mean'],
-            mode='lines', line=dict(color='#0d9488', dash='dashdot', width=1.6),
-            name='5-yr avg (2020–24)',
-        ))
-
-    # ── Previous year ─────────────────────────────────────────────────────────
-    if not cum_prev.empty and prev_year not in similar_year_set:
-        fig.add_trace(go.Scatter(
-            x=cum_prev['day_of_season'], y=cum_prev['cumulative_cdd'],
-            mode='lines', line=dict(color='#6b7280', width=1.5, dash='dash'),
-            name=season_label(region, prev_year),
-        ))
-
-    # ── Current year  (actual solid + forecast dashed) ───────────────────────
-    if not cum_current.empty:
-        today = pd.Timestamp.today().normalize()
-        actual = cum_current[cum_current['date'] <= today]
-        forecast = cum_current[cum_current['date'] > today]
-
-        if not actual.empty:
-            fig.add_trace(go.Scatter(
-                x=actual['day_of_season'], y=actual['cumulative_cdd'],
-                mode='lines', line=dict(color='#dc2626', width=3),
-                name=f'{cur_label} (Actual)',
-            ))
-
-        if not forecast.empty:
-            connect = pd.concat([actual.tail(1), forecast]) if not actual.empty else forecast
-            fig.add_trace(go.Scatter(
-                x=connect['day_of_season'], y=connect['cumulative_cdd'],
-                mode='lines', line=dict(color='#dc2626', width=2, dash='dash'),
-                name=f'{cur_label} (Forecast)',
-            ))
-
-    # ── Ensemble spread band (shaded uncertainty around forecast) ─────────────
+    spread = None
     if ensemble_spread is not None and not ensemble_spread.empty:
-        fig.add_trace(go.Scatter(
-            x=ensemble_spread['day_of_season'], y=ensemble_spread['cumulative_upper'],
-            mode='lines', line=dict(width=0), showlegend=False, hoverinfo='skip',
-        ))
-        fig.add_trace(go.Scatter(
-            x=ensemble_spread['day_of_season'], y=ensemble_spread['cumulative_lower'],
-            mode='lines', line=dict(width=0),
-            fill='tonexty', fillcolor='rgba(220,38,38,0.12)',
-            name='ENS 25–75th pct',
-        ))
+        spread = ensemble_spread.rename(columns={'cumulative_lower': 'lower', 'cumulative_upper': 'upper'})
 
-    fig.update_layout(
-        title=dict(text=f"Cumulative {mode} — {region}", font=dict(size=14, color='#0f172a')),
-        xaxis=dict(title=f"Days since {start.day} {start:%B}", range=[0, (end - start).days + 1]),
-        yaxis_title=f"Cumulative {mode} (°C·d)",
-        height=400,
-        legend=dict(
-            x=1.01, y=1, xanchor='left',
-            font=dict(size=10, color='#374151'),
-            bgcolor='rgba(255,255,255,0.92)',
-            bordercolor='#e2e8f0',
-            borderwidth=1,
-        ),
+    return make_season_chart(
+        title=f"Cumulative {mode} — {region}",
+        unit_label=f"Cumulative {mode} (°C·d)",
+        x_title=f"Days since {start.day} {start:%B}",
+        season_days=(end - start).days + 1,
+        current_label=season_label(region, current_year),
+        actual=actual, forecast=forecast,
+        history=history, similar=similar,
+        normal=normal, normal_label=f"Normal {HIST_START_YEAR}–{HIST_END_YEAR}",
+        five_year_avg=five_year_avg, five_year_label=f"5-yr avg {FIVE_YEAR_START}–{HIST_END_YEAR}",
+        previous=_values(cum_prev), previous_label=season_label(region, current_year - 1),
+        spread=spread,
+        season_start=start,
     )
-    return _apply_theme(fig)
 
 
 # ─── Temperature time series ────────────────────────────────────────────────────

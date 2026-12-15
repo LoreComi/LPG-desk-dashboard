@@ -105,6 +105,30 @@ def _region_history(region: str, mode: str, season_year: int) -> tuple:
     )
 
 
+def season_anomaly(region: str, regions_key: tuple | None = None) -> dict | None:
+    """Season-to-date degree days vs normal for one region — the Overview tile number.
+
+    regions_key: the region group whose bulk load to reuse (defaults to the Asia
+    page's, so the tile and the page share one cached statement pair).
+    """
+    mode = region_mode(region).upper()
+    season_year = current_season_year(region)
+    _, _, normal, _, _ = _region_history(region, mode, season_year)
+    bulk = load_current_year_cdd_bulk(regions_key or tuple(sorted(ASIA_DD_REGIONS)))
+    if bulk.empty or region not in bulk['region'].values or normal.empty:
+        return None
+    current = bulk[bulk['region'] == region][['date', 'cdd']].sort_values('date')
+    cum = compute_cumulative(current, season_year, region)
+    cum = cum[cum['date'] <= pd.Timestamp.today().normalize()]
+    if cum.empty:
+        return None
+    n_days = len(cum)
+    at_day = normal.loc[normal['day_of_season'] == n_days, 'mean']
+    normal_val = float(at_day.iloc[0]) if len(at_day) else float(normal['mean'].iloc[-1])
+    total = float(cum['cumulative_cdd'].iloc[-1])
+    return {'mode': mode, 'total': total, 'normal': normal_val, 'anomaly': total - normal_val}
+
+
 # ─── Degree days: season to date ─────────────────────────────────────────────────
 def render_degree_days(regions: list, default: list, key: str):
     """Season-to-date cumulative degree days (coal-desk regions, weights and charts)."""
