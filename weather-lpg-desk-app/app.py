@@ -3,8 +3,8 @@
 One app for the LPG and coal desks. The sidebar is organised by weather theme,
 not by desk; desk-specific definitions are kept where they matter (see below).
 
-  Demand     US HDD by PADD · Asia HDD (Japan / Korea) · China degree days ·
-             Regional degree days · US Demand Δ (beta, env-gated)
+  Demand     US HDD by PADD · Asia HDD (Japan / Korea + China) · Regional
+             degree days · US Demand Δ (beta, env-gated)
   Hydro      Three Gorges · India · Kalimantan
   Logistics  Panama Canal · Rhine (Kaub) · PADD 3 coastal temps · N. Africa wind
   Hazards    Tropical cyclones
@@ -55,6 +55,7 @@ from _data import (
     load_hurricane_data,
     load_nafrica_wind,
     load_ldz_v2_inputs,
+    prefetch,
 )
 from _ai_lpg_brief import generate_lpg_brief, brief_to_html_bullets
 from _charts import (
@@ -220,6 +221,8 @@ def render_us_hdd(view: str = "Forecast"):
     st.markdown(f"#### US HEATING DEGREE DAYS — {view.upper()}")
     st.caption(f"Base {HDD_BASE_TEMP:.0f}°C. Season {SEASON_LABEL}. Source: ERA5 + EC-ens forecast.")
 
+    prefetch(load_hdd_season, load_hdd_normal_daily, load_hdd_run_comparison,
+             load_hdd_season_history)   # four independent statements, fetched together
     try:
         season_df = load_hdd_season()
         normal_df = load_hdd_normal_daily()
@@ -315,12 +318,23 @@ def render_us_hdd(view: str = "Forecast"):
 # TAB 2: ASIA HDD
 # ══════════════════════════════════════════════════════════════════════════════
 def render_asia_hdd(view: str = "Forecast"):
-    """Asia HDD page. view: 'Forecast' (14-day vs 10-yr avg + run comparison)
-    or 'Season so far' (cumulative-to-date vs normal + season charts)."""
+    """Asia HDD page: Japan / South Korea (LPG definition and charts), then China
+    North / Central / South (coal-desk definition and charts) — same view switch."""
     st.markdown(f"#### ASIA HEATING DEGREE DAYS — {view.upper()}")
-    st.caption(f"Population-weighted HDD, season {SEASON_LABEL}. Japan and South Korea — China is on "
-               "its own page (Demand → China Degree Days), on the coal desk's regional split.")
+    st.markdown("##### Japan & South Korea")
+    _render_asia_hdd_lpg(view)
+    st.divider()
+    st.markdown("##### China — North / Central / South")
+    coal_views.render_china_block(view)
 
+
+def _render_asia_hdd_lpg(view: str = "Forecast"):
+    """Japan / South Korea block. view: 'Forecast' (14-day vs 10-yr avg + run
+    comparison) or 'Season so far' (cumulative-to-date vs normal + season charts)."""
+    st.caption(f"Population-weighted HDD, season {SEASON_LABEL}. Source: ERA5 + EC-ens forecast.")
+
+    prefetch(load_asia_hdd_season, load_asia_hdd_normal, load_asia_hdd_season_history,
+             load_asia_hdd_run_comparison)   # four independent statements, fetched together
     try:
         season_df = load_asia_hdd_season()
         normal_df = load_asia_hdd_normal()
@@ -1361,7 +1375,6 @@ THEMES: dict[str, dict] = {
     "Demand": {
         "US HDD": render_us_hdd,
         "Asia HDD": render_asia_hdd,
-        "China Degree Days": coal_views.render_china_degree_days,
         "Regional Degree Days": coal_views.render_regional_degree_days,
     },
     "Hydro": {
@@ -1390,7 +1403,6 @@ if ENABLE_LDZ_MODEL:
 PAGE_VIEWS = {
     "US HDD": ["Forecast", "Season so far"],
     "Asia HDD": ["Forecast", "Season so far"],
-    "China Degree Days": coal_views.DD_VIEWS,
     "Regional Degree Days": coal_views.DD_VIEWS,
     "Tropical Cyclones": HURRICANE_VIEWS,
 }

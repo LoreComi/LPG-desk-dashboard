@@ -231,9 +231,9 @@ ASIA_REGION_MAP: dict[str, list[str]] = {
 }
 
 ASIA_COLORS: dict[str, str] = dict(zip(ASIA_REGION_MAP.keys(), CATEGORICAL))
-# China is shown on its own page with the coal desk's definition (China North /
-# Central / South, coal/config.py) and the coal desk's charts, so the Asia HDD
-# page only offers the non-China regions. The China rows are still built by the
+# On the Asia HDD page China is drawn by the coal-desk block (China North /
+# Central / South, coal/config.py, coal charts), so the LPG block of that page
+# only offers the non-China regions. The LPG China rows are still built by the
 # refresh job and still feed the LPG AI brief.
 ASIA_HDD_PAGE_REGIONS = [r for r in ASIA_REGION_MAP if not r.startswith('China')]
 DEFAULT_ASIA_REGIONS = list(ASIA_HDD_PAGE_REGIONS)

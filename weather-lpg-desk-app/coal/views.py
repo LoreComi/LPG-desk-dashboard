@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import traceback
 from datetime import datetime, timedelta
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -31,7 +32,7 @@ from .config import (
     TABLE_FCST, TABLE_FCST_VAREPS, region_mode, current_season_year,
 )
 from .data import (
-    load_historical, load_forecast,
+    load_historical, load_forecast, load_precomputed_cdd, prefetch,
     compute_cumulative, compute_normal, compute_five_year_avg,
     load_precomputed_historical, load_current_year_cdd, as_degree_days,
     load_all_historical_cumulative, compute_similar_years,
@@ -65,6 +66,44 @@ def kpi_card(label, value, unit, delta=None, card_class=""):
     return f'<div class="kpi-card {card_class}"><div class="kpi-label">{label}</div><div class="kpi-value">{val_str} {unit}</div>{delta_html}</div>'
 
 
+# ─── Degree days: shared, cached building blocks ─────────────────────────────────
+def _region_rows(bulk: pd.DataFrame, region: str, fallback) -> pd.DataFrame:
+    """One region's rows out of an all-regions table (one statement shared by every
+    region and page); falls back to the per-region query if the bulk load is empty."""
+    if bulk is None or bulk.empty or 'region' not in bulk.columns or region not in bulk['region'].values:
+        return fallback(region)
+    out = bulk[bulk['region'] == region].drop(columns=['region'])
+    return out.sort_values(['model', 'date'] if 'model' in out.columns else 'date').reset_index(drop=True)
+
+
+def _safe(loader) -> pd.DataFrame:
+    try:
+        return loader()
+    except Exception:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=64)
+def _region_history(region: str, mode: str, season_year: int) -> tuple:
+    """Everything the season chart derives from the 2000+ history for one region:
+    (daily degree days, previous-season curve, normal, 5-yr average, every past season).
+
+    This is ~80 season slices per region and used to be recomputed on every rerun
+    for every selected region. `mode` and `season_year` are part of the key so the
+    cache rolls over by itself when the season flips.
+    """
+    hist_df = as_degree_days(_region_rows(_safe(load_precomputed_historical), region, load_historical), region)
+    region_cdd = (hist_df[['date', 'cdd']].sort_values('date').reset_index(drop=True)
+                  if not hist_df.empty else pd.DataFrame(columns=['date', 'cdd']))
+    return (
+        region_cdd,
+        compute_cumulative(region_cdd, season_year - 1, region),
+        compute_normal(region_cdd, region),
+        compute_five_year_avg(region_cdd, region),
+        load_all_historical_cumulative(region_cdd, region),
+    )
+
+
 # ─── Degree days: season to date ─────────────────────────────────────────────────
 def render_degree_days(regions: list, default: list, key: str):
     """Season-to-date cumulative degree days (coal-desk regions, weights and charts)."""
@@ -82,11 +121,11 @@ def render_degree_days(regions: list, default: list, key: str):
 
     summary_rows = []
 
-    # ── Historical CDD: one query for all regions ─────────────────
-    try:
-        precomp_hist = load_precomputed_historical()
-    except Exception:
-        precomp_hist = pd.DataFrame()
+    # The three inputs are independent statements: fetch them at the same time.
+    regions_key = tuple(sorted(selected))
+    prefetch(load_precomputed_historical,
+             partial(load_current_year_cdd_bulk, regions_key),
+             partial(load_forecast_spread_bulk, regions_key))
 
     # ── Current year: ERA5 actuals + ENS forecast, all regions in two queries ─
     try:
@@ -106,14 +145,9 @@ def render_degree_days(regions: list, default: list, key: str):
         try:
             mode = region_mode(region).upper()
             season_year = current_season_year(region)
-            # Historical degree days for normal / prev season / similar years
-            if not precomp_hist.empty and region in precomp_hist['region'].values:
-                hist_df = precomp_hist[precomp_hist['region'] == region]
-            else:
-                hist_df = load_historical(region)
-            hist_df = as_degree_days(hist_df, region)   # HDD from region temperature in HDD mode
-            region_cdd = (hist_df[['date', 'cdd']].sort_values('date').reset_index(drop=True)
-                          if not hist_df.empty else pd.DataFrame(columns=['date', 'cdd']))
+            # History-derived curves (normal, 5-yr avg, past seasons) — cached per region
+            region_cdd, cum_prev, normal, five_yr, all_hist_cum = _region_history(
+                region, mode, season_year)
 
             # Current year: use bulk result (ERA5 actuals + ENS gap-fill), fallback per-region
             if not current_year_bulk.empty and region in current_year_bulk['region'].values:
@@ -122,11 +156,6 @@ def render_degree_days(regions: list, default: list, key: str):
                 combined = load_current_year_cdd(region)
 
             cum_current = compute_cumulative(combined, season_year, region)
-            cum_prev = compute_cumulative(region_cdd, season_year - 1, region)
-            normal = compute_normal(region_cdd, region)
-            five_yr = compute_five_year_avg(region_cdd, region)
-
-            all_hist_cum = load_all_historical_cumulative(region_cdd, region)
             sim_years = compute_similar_years(region_cdd, cum_current, region)
 
             # Ensemble uncertainty band on the forecast portion
@@ -217,13 +246,19 @@ def render_degree_day_forecast(regions: list, default: list, key: str):
     other_rows = []     # fallback when the forecast has no model column
     figs = []           # (region, fig_temp, fig_dev) on success, (region, err) on failure
 
+    # History + forecast for every region in two statements (run together, and
+    # shared with the season view) instead of two statements per region.
+    prefetch(load_precomputed_historical, load_precomputed_cdd)
+    hist_all = _safe(load_precomputed_historical)
+    fcst_all = _safe(load_precomputed_cdd)
+
     # ── First pass: build each region's charts + per-model summary rows ────────
     for region in selected:
         try:
             mode = region_mode(region).upper()
             # HDD-mode regions: 'cdd' columns are rebuilt as HDD from region temperature
-            hist_df = as_degree_days(load_historical(region), region)
-            fcst_df = as_degree_days(load_forecast(region), region)
+            hist_df = as_degree_days(_region_rows(hist_all, region, load_historical), region)
+            fcst_df = as_degree_days(_region_rows(fcst_all, region, load_forecast), region)
 
             if fcst_df.empty:
                 figs.append((region, "No forecast data."))
@@ -341,8 +376,9 @@ def render_degree_day_forecast(regions: list, default: list, key: str):
 DD_VIEWS = ["Season so far", "Forecast"]
 
 
-def render_china_degree_days(view: str = "Season so far"):
-    st.markdown(f"#### CHINA DEGREE DAYS — {view.upper()}")
+def render_china_block(view: str = "Season so far"):
+    """China North / Central / South on the coal desk's definition and charts —
+    drawn as the China half of the Asia HDD page."""
     if view == "Forecast":
         render_degree_day_forecast(CHINA_DD_REGIONS, CHINA_DD_REGIONS, key="china")
     else:
@@ -657,6 +693,10 @@ def _compute_cdd_summary(regions: list) -> dict:
     win = pd.Timedelta(days=14)
     summary = {}
 
+    # Every region's current-season load is its own statement pair: run them together.
+    prefetch(load_precomputed_historical,
+             *[partial(load_current_year_cdd, r, mode='cdd') for r in regions])
+
     # Load all historical CDD once — filters per-region inside the loop
     try:
         precomp_hist = load_precomputed_historical()
@@ -848,6 +888,9 @@ def render_coal_brief(get_credentials, auto_generate: bool = False):
         unsafe_allow_html=True,
     )
     with st.spinner("Loading indicators…"):
+        prefetch(load_precomputed_historical,
+                 *[partial(load_current_year_cdd, r, mode='cdd')
+                   for r in EU_REGIONS + CHINA_REGIONS + ASIA_REGIONS])
         try:
             _, kaub_cm_pre = _fetch_kaub_level_cached()
         except Exception:

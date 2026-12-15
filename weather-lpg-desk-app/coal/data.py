@@ -26,7 +26,7 @@ from .config import (
 # ─── Connection ──────────────────────────────────────────────────────────────────
 # One SQL layer for the whole dashboard: the app service principal + Statement API
 # helper lives in the top-level _data module.
-from _data import run_query  # noqa: E402
+from _data import run_query, run_queries, prefetch  # noqa: E402,F401
 
 COAL_DESK_SCHEMA = "dna_snbx_weather.coal_desk"
 
@@ -163,49 +163,49 @@ MAP_REGIONS = {
 }
 
 
+def _grid_filter(bounds: dict) -> str:
+    """Map-region box, subsampled to the 1-degree grid."""
+    return (f"latitude BETWEEN {bounds['lat_min']} AND {bounds['lat_max']} "
+            f"AND longitude BETWEEN {bounds['lon_min']} AND {bounds['lon_max']} "
+            "AND MOD(CAST(latitude * 2 AS INT), 2) = 0 AND MOD(CAST(longitude * 2 AS INT), 2) = 0")
+
+
+def _gridded_deviation(fcst_q: str, clim_q: str, value_col: str) -> pd.DataFrame:
+    """Forecast grid minus climatology grid. The two statements run concurrently."""
+    fcst_df, clim_df = run_queries(fcst_q, clim_q)
+    if fcst_df.empty:
+        return pd.DataFrame()
+    for col in (value_col, 'latitude', 'longitude'):
+        fcst_df[col] = fcst_df[col].astype(float)
+    if clim_df.empty:
+        return fcst_df.assign(anomaly=0.0)
+    for col in ('climatology', 'latitude', 'longitude'):
+        clim_df[col] = clim_df[col].astype(float)
+    merged = fcst_df.merge(clim_df, on=['latitude', 'longitude'], how='inner')
+    merged['anomaly'] = merged[value_col] - merged['climatology']
+    return merged
+
+
 @st.cache_data(ttl=1800, show_spinner=False)
 def load_gridded_precip_deviation(map_region: str, start_date, end_date) -> pd.DataFrame:
     """Load gridded precipitation deviation (forecast vs climatology) for a date range."""
-    bounds = MAP_REGIONS[map_region]
-    start_str, end_str = str(start_date), str(end_date)
+    grid = _grid_filter(MAP_REGIONS[map_region])
     fcst_q = f"""
     SELECT AVG(value) as precipitation, latitude, longitude
     FROM {TABLE_PRECIP_FCST}
-    WHERE CAST(delivery_start AS DATE) BETWEEN '{start_str}' AND '{end_str}'
-      AND latitude BETWEEN {bounds['lat_min']} AND {bounds['lat_max']}
-      AND longitude BETWEEN {bounds['lon_min']} AND {bounds['lon_max']}
-      AND MOD(CAST(latitude * 2 AS INT), 2) = 0
-      AND MOD(CAST(longitude * 2 AS INT), 2) = 0
+    WHERE CAST(delivery_start AS DATE) BETWEEN '{start_date}' AND '{end_date}'
+      AND {grid}
     GROUP BY latitude, longitude
     """
-    fcst_df = run_query(fcst_q)
-    if fcst_df.empty:
-        return pd.DataFrame()
-    fcst_df['precipitation'] = fcst_df['precipitation'].astype(float)
-    fcst_df['latitude'] = fcst_df['latitude'].astype(float)
-    fcst_df['longitude'] = fcst_df['longitude'].astype(float)
-    doy_start = pd.Timestamp(start_date).day_of_year
-    doy_end = pd.Timestamp(end_date).day_of_year
     clim_q = f"""
     SELECT AVG(avg_value) as climatology, latitude, longitude
     FROM {PRECIP_CLIM}
     WHERE model = '{MODEL_PRECIP_CLIM}' AND curve_name = '{CURVE_PRECIP_CLIM}'
-      AND day_of_year BETWEEN {doy_start} AND {doy_end}
-      AND latitude BETWEEN {bounds['lat_min']} AND {bounds['lat_max']}
-      AND longitude BETWEEN {bounds['lon_min']} AND {bounds['lon_max']}
-      AND MOD(CAST(latitude * 2 AS INT), 2) = 0
-      AND MOD(CAST(longitude * 2 AS INT), 2) = 0
+      AND day_of_year BETWEEN {pd.Timestamp(start_date).day_of_year} AND {pd.Timestamp(end_date).day_of_year}
+      AND {grid}
     GROUP BY latitude, longitude
     """
-    clim_df = run_query(clim_q)
-    if clim_df.empty:
-        return fcst_df.assign(anomaly=0.0)
-    clim_df['climatology'] = clim_df['climatology'].astype(float)
-    clim_df['latitude'] = clim_df['latitude'].astype(float)
-    clim_df['longitude'] = clim_df['longitude'].astype(float)
-    merged = fcst_df.merge(clim_df, on=['latitude', 'longitude'], how='inner')
-    merged['anomaly'] = merged['precipitation'] - merged['climatology']
-    return merged
+    return _gridded_deviation(fcst_q, clim_q, 'precipitation')
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -219,53 +219,22 @@ def load_gridded_anomalies_multiday(map_region: str, start_date, end_date,
     near-term maps, or TABLE_FCST_VAREPS (ECMWF-vareps, ~44d) for the week 3-6
     extended-range maps. Returns an empty frame if the table/range has no data.
     """
-    bounds = MAP_REGIONS[map_region]
-    start_str = str(start_date)
-    end_str = str(end_date)
-
-    # Average forecast over the period
+    grid = _grid_filter(MAP_REGIONS[map_region])
     fcst_q = f"""
     SELECT AVG(value) as temperature, latitude, longitude
     FROM {source_table}
-    WHERE CAST(delivery_start AS DATE) BETWEEN '{start_str}' AND '{end_str}'
-      AND latitude BETWEEN {bounds['lat_min']} AND {bounds['lat_max']}
-      AND longitude BETWEEN {bounds['lon_min']} AND {bounds['lon_max']}
-      AND MOD(CAST(latitude * 2 AS INT), 2) = 0
-      AND MOD(CAST(longitude * 2 AS INT), 2) = 0
+    WHERE CAST(delivery_start AS DATE) BETWEEN '{start_date}' AND '{end_date}'
+      AND {grid}
     GROUP BY latitude, longitude
     """
-    fcst_df = run_query(fcst_q)
-    if fcst_df.empty:
-        return pd.DataFrame()
-
-    fcst_df['temperature'] = fcst_df['temperature'].astype(float)
-    fcst_df['latitude'] = fcst_df['latitude'].astype(float)
-    fcst_df['longitude'] = fcst_df['longitude'].astype(float)
-
-    # Average climatology over same day-of-year range
-    doy_start = pd.Timestamp(start_date).day_of_year
-    doy_end = pd.Timestamp(end_date).day_of_year
     clim_q = f"""
     SELECT AVG(avg_value) as climatology, latitude, longitude
     FROM {TEMP_CLIM}
-    WHERE day_of_year BETWEEN {doy_start} AND {doy_end}
-      AND latitude BETWEEN {bounds['lat_min']} AND {bounds['lat_max']}
-      AND longitude BETWEEN {bounds['lon_min']} AND {bounds['lon_max']}
-      AND MOD(CAST(latitude * 2 AS INT), 2) = 0
-      AND MOD(CAST(longitude * 2 AS INT), 2) = 0
+    WHERE day_of_year BETWEEN {pd.Timestamp(start_date).day_of_year} AND {pd.Timestamp(end_date).day_of_year}
+      AND {grid}
     GROUP BY latitude, longitude
     """
-    clim_df = run_query(clim_q)
-    if clim_df.empty:
-        return fcst_df.assign(anomaly=0.0)
-
-    clim_df['climatology'] = clim_df['climatology'].astype(float)
-    clim_df['latitude'] = clim_df['latitude'].astype(float)
-    clim_df['longitude'] = clim_df['longitude'].astype(float)
-
-    merged = fcst_df.merge(clim_df, on=['latitude', 'longitude'], how='inner')
-    merged['anomaly'] = merged['temperature'] - merged['climatology']
-    return merged
+    return _gridded_deviation(fcst_q, clim_q, 'temperature')
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -399,8 +368,7 @@ def load_current_year_cdd_bulk(regions: tuple) -> pd.DataFrame:
     ORDER BY date
     """
 
-    era5_df = run_query(era5_q)
-    ens_df = run_query(ens_q)
+    era5_df, ens_df = run_queries(era5_q, ens_q)
 
     coord_to_city = {
         (CITY_LOCATIONS[c]['latitude'], CITY_LOCATIONS[c]['longitude']): c
@@ -471,8 +439,6 @@ def load_current_year_cdd(region: str, mode: str | None = None) -> pd.DataFrame:
       AND ({coord_filter})
     ORDER BY delivery_start
     """
-    era5_df = run_query(era5_q)
-
     gap_start = (datetime.now() - timedelta(days=7)).strftime('%Y-%m-%d')
     fcst_q = f"""
     SELECT CAST(delivery_start AS DATE) as date, AVG(value) as temperature,
@@ -483,7 +449,7 @@ def load_current_year_cdd(region: str, mode: str | None = None) -> pd.DataFrame:
     GROUP BY CAST(delivery_start AS DATE), latitude, longitude
     ORDER BY date
     """
-    fcst_df = run_query(fcst_q)
+    era5_df, fcst_df = run_queries(era5_q, fcst_q)
 
     coord_to_city = {}
     for city in cities:
@@ -840,9 +806,7 @@ def load_watershed_precip(region_name: str):
     GROUP BY day_of_year ORDER BY doy
     """
 
-    hist_df = run_query(hist_q)
-    fcst_df = run_query(fcst_q)
-    clim_df = run_query(clim_q)
+    hist_df, fcst_df, clim_df = run_queries(hist_q, fcst_q, clim_q)
 
     if not hist_df.empty:
         hist_df['date']          = pd.to_datetime(hist_df['date'])

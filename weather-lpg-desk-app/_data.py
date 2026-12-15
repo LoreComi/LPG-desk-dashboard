@@ -42,10 +42,26 @@ DATABRICKS_HOST = _raw_host if _raw_host.startswith("https://") else f"https://{
 WAREHOUSE_ID = os.environ.get("DATABRICKS_SQL_WAREHOUSE_HTTP_PATH", "").split("/")[-1]
 
 
+_WORKSPACE_CLIENT = None
+
+
+def _workspace_client():
+    """One WorkspaceClient for the whole process.
+
+    Building a client per statement re-resolved the config and re-ran the OAuth
+    token exchange on every single query; the client refreshes its own token
+    when it expires, so it is safe to keep.
+    """
+    global _WORKSPACE_CLIENT
+    if _WORKSPACE_CLIENT is None:
+        from databricks.sdk import WorkspaceClient
+        _WORKSPACE_CLIENT = WorkspaceClient()
+    return _WORKSPACE_CLIENT
+
+
 def _headers() -> dict:
     """Auth headers using the app SP (AZURE_CLIENT_ID M2M credentials)."""
-    from databricks.sdk import WorkspaceClient
-    w = WorkspaceClient()
+    w = _workspace_client()
     h = {"Content-Type": "application/json"}
     tok = w.config.authenticate()
     if isinstance(tok, dict):
@@ -71,6 +87,50 @@ def run_query(sql: str) -> pd.DataFrame:
     cols = [c["name"] for c in data.get("manifest", {}).get("schema", {}).get("columns", [])]
     rows = data.get("result", {}).get("data_array", [])
     return pd.DataFrame(rows, columns=cols)
+
+
+def run_queries(*sqls: str) -> list[pd.DataFrame]:
+    """Run independent statements concurrently and return their frames in order.
+
+    Wall time is the slowest statement instead of the sum. The first failure is
+    re-raised, exactly as a serial run_query() would have done.
+    """
+    if len(sqls) <= 1:
+        return [run_query(q) for q in sqls]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(sqls))) as pool:
+        return list(pool.map(run_query, sqls))
+
+
+def prefetch(*loaders) -> None:
+    """Warm several @st.cache_data loaders at the same time.
+
+    A page that needs N independent cached loaders would otherwise pay for them
+    one after another on a cold cache. Call this first with zero-argument
+    callables, then call the loaders normally — they return from cache. Errors
+    are swallowed here on purpose: the page's own call surfaces them.
+    """
+    loaders = [ld for ld in loaders if ld is not None]
+    if len(loaders) <= 1:
+        return
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    try:
+        from streamlit.runtime.scriptrunner import add_script_run_ctx, get_script_run_ctx
+        ctx = get_script_run_ctx()
+    except Exception:
+        add_script_run_ctx, ctx = None, None
+
+    def _run(loader):
+        if ctx is not None:
+            add_script_run_ctx(threading.current_thread(), ctx)
+        try:
+            loader()
+        except Exception:
+            pass
+
+    with ThreadPoolExecutor(max_workers=min(8, len(loaders))) as pool:
+        list(pool.map(_run, loaders))
 
 
 # ══════════════════════════════════════════════════════════════════════════════
